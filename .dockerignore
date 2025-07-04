@@ -1,0 +1,60 @@
+# Ignore node_modules in any directory
+**/node_modules
+
+# Ignore Python cache and virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv
+env/
+venv/
+ENV/
+
+# Ignore IDE specific files
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Ignore local development files
+.env
+.env.*
+!.env.example
+
+# Ignore build and distribution directories
+dist/
+build/
+*.egg-info/
+
+# Ignore large data directories
+**/2018_calls_audio/
+**/2018_transcribed/
+**/data/
+**/uploads/
+**/index/
+
+# Ignore macOS specific files
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Ignore debug logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Ignore coverage directory
+coverage/
+htmlcov/
+
+# Ignore local development files
+*.local
+
+# Keep these
+!backend/
+!frontend/
+!docker-compose.yml
+!Dockerfile
+!requirements.txt

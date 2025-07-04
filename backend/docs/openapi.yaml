@@ -1,0 +1,725 @@
+openapi: 3.1.0
+info:
+  title: Call Analyzer API
+  description: |
+    API for transcribing, diarizing, and searching through call recordings.
+    
+    ## Authentication
+    
+    The API uses API key authentication. Include your API key in the `X-API-Key` header.
+    
+    ## Rate Limiting
+    
+    - 100 requests per minute per IP address
+    - 1000 requests per hour per API key
+  version: 1.0.0
+  contact:
+    name: API Support
+    email: support@example.com
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+servers:
+  - url: http://localhost:8000
+    description: Local development server
+  - url: https://api.call-analyzer.example.com/v1
+    description: Production server
+
+tags:
+  - name: audio
+    description: Audio file processing and management
+  - name: search
+    description: Search through transcribed content
+  - name: speakers
+    description: Speaker management and identification
+  - name: system
+    description: System status and maintenance
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: API key for authentication
+  
+  schemas:
+    Error:
+      type: object
+      properties:
+        detail:
+          type: string
+          description: Error message
+          example: "Task not found"
+    Settings:
+      type: object
+      properties:
+        huggingface_token:
+          type: string
+          nullable: true
+        whisper_model:
+          type: string
+          example: medium.en
+        language:
+          type: string
+          example: ru
+        allow_model_change:
+          type: boolean
+          description: Indicates if Whisper model can currently be changed
+    
+    TaskStatus:
+      type: string
+      enum: [pending, processing, completed, failed]
+      description: Status of an asynchronous task
+    
+    Task:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique task identifier
+        status:
+          $ref: '#/components/schemas/TaskStatus'
+        progress:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 100
+          description: Progress percentage (0-100)
+        result:
+          type: object
+          nullable: true
+          description: Task result (available when status is 'completed')
+        error:
+          type: string
+          nullable: true
+          description: Error message (available when status is 'failed')
+        created_at:
+          type: string
+          format: date-time
+          description: Task creation timestamp
+        updated_at:
+          type: string
+          format: date-time
+          description: Last update timestamp
+    
+    Speaker:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique speaker identifier
+        name:
+          type: string
+          description: Display name of the speaker
+        metadata:
+          type: object
+          additionalProperties: true
+          description: Additional speaker metadata
+        created_at:
+          type: string
+          format: date-time
+          description: Creation timestamp
+        updated_at:
+          type: string
+          format: date-time
+          description: Last update timestamp
+    
+    SearchResult:
+      type: object
+      properties:
+        text:
+          type: string
+          description: The matching text segment
+        start_time:
+          type: number
+          format: float
+          description: Start time of the segment in seconds
+        file_name:
+          type: string
+          description: Name of the source audio file
+        speaker:
+          type: string
+          description: Identified speaker (if available)
+        score:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          description: Search relevance score (higher is better)
+
+paths:
+  /api/audio/upload:
+    post:
+      tags: [audio]
+      summary: Upload a single audio file (MP3, WAV, M4A)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Upload accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadResponse'
+
+  /api/audio/upload/batch:
+    post:
+      tags: [audio]
+      summary: Upload multiple audio files (batch)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                files:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+      responses:
+        '200':
+          description: Batch upload accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadResponse'
+
+  /api/clean-data:
+    post:
+      tags: [system]
+      summary: Delete all uploads, transcriptions and indices
+      description: |
+        Deletes the uploads, transcriptions and index folders and resets progress.
+        Returns list of deleted paths.
+      responses:
+        '200':
+          description: Cleanup successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  deleted:
+                    type: array
+                    items:
+                      type: string
+        '409':
+          description: Cleanup blocked – tasks still running
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/audio/tasks/{task_id}:
+    get:
+      tags: [audio]
+      summary: Get task status
+      description: Check the status of an audio processing task
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: ID of the task to check
+      responses:
+        '200':
+          description: Task status information
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '404':
+          description: Task not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+
+  /api/audio/tasks:
+    get:
+      tags: [audio]
+      summary: List all tasks
+      description: Get a paginated list of all audio processing tasks
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+          description: Maximum number of tasks to return
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+          description: Number of tasks to skip
+      responses:
+        '200':
+          description: List of tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tasks:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Task'
+                  total:
+                    type: integer
+                    description: Total number of tasks
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+
+  /api/speakers:
+    get:
+      tags: [speakers]
+      summary: List all speakers
+      description: Get a list of all known speakers
+      responses:
+        '200':
+          description: List of speakers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Speaker'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+
+    post:
+      tags: [speakers]
+      summary: Create a new speaker
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  description: Display name for the speaker
+                metadata:
+                  type: object
+                  description: Additional metadata about the speaker
+      responses:
+        '201':
+          description: Speaker created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Speaker'
+        '400':
+          description: Invalid input
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+
+  /api/speakers/{speaker_id}:
+    get:
+      tags: [speakers]
+      summary: Get speaker by ID
+      parameters:
+        - name: speaker_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: ID of the speaker to retrieve
+      responses:
+        '200':
+          description: Speaker details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Speaker'
+        '404':
+          description: Speaker not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+
+    put:
+      tags: [speakers]
+      summary: Update a speaker
+      parameters:
+        - name: speaker_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: ID of the speaker to update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: New display name for the speaker
+                metadata:
+                  type: object
+                  description: Updated metadata for the speaker
+      responses:
+        '200':
+          description: Speaker updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Speaker'
+        '404':
+          description: Speaker not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+
+    delete:
+      tags: [speakers]
+      summary: Delete a speaker
+      parameters:
+        - name: speaker_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: ID of the speaker to delete
+      responses:
+        '204':
+          description: Speaker deleted successfully
+        '404':
+          description: Speaker not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+
+  /api/search:
+    get:
+      tags: [search]
+      summary: Search transcriptions
+      description: |
+        Search through transcribed content using semantic search.
+        Returns matching segments with timestamps and speaker information.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Search query
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 10
+          description: Maximum number of results to return
+      responses:
+        '200':
+          description: Search results
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SearchResult'
+        '400':
+          description: Invalid search parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+
+  /api/rebuild-index:
+    post:
+      tags: [system]
+      summary: Rebuild search index
+      description: |
+        Trigger a complete rebuild of the search index.
+        This is an asynchronous operation that runs in the background.
+      responses:
+        '202':
+          description: Index rebuild started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task_id:
+                    type: string
+                    format: uuid
+                    description: ID to track rebuild status
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+
+  /api/config:
+    get:
+      tags: [settings]
+      summary: Get application settings
+      description: Retrieve current application configuration (HuggingFace token, Whisper model, language, etc.).
+      responses:
+        '200':
+          description: Current settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  huggingface_token:
+                    type: string
+                    nullable: true
+                  whisper_model:
+                    type: string
+                  language:
+                    type: string
+                  allow_model_change:
+                    type: boolean
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+    put:
+      tags: [settings]
+      summary: Update application settings
+      description: |
+        Update one or more application settings.
+        Whisper model can only be changed if no processed data exists (the backend will return HTTP 400 otherwise).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                huggingface_token:
+                  type: string
+                  nullable: true
+                whisper_model:
+                  type: string
+                  nullable: true
+                language:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                type: object
+                $ref: '#/components/schemas/Settings'
+        '400':
+          description: Cannot change model while data exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+  /api/config/reset:
+    post:
+      tags: [settings]
+      summary: Reset settings to defaults
+      description: Restore configuration to default values loaded from environment variables.
+      responses:
+        '200':
+          description: Settings reset
+          content:
+            application/json:
+              schema:
+                type: object
+                $ref: '#/components/schemas/Settings'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+  /api/status:
+    get:
+      tags: [system]
+      summary: Get system status
+      description: |
+        Get the current status of the system and any background tasks.
+        This endpoint is designed to be lightweight and responsive.
+      responses:
+        '200':
+          description: System status information
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [idle, processing]
+                    description: Current system status
+                  current_task:
+                    type: object
+                    nullable: true
+                    description: Information about the current background task
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      type:
+                        type: string
+                      progress:
+                        type: number
+                        minimum: 0
+                        maximum: 100
+                  uptime_seconds:
+                    type: number
+                    description: System uptime in seconds
+                  version:
+                    type: string
+                    description: API version
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /health:
+    head:
+      tags: [system]
+      summary: Health check
+      description: |
+        Lightweight health check endpoint.
+        Returns 200 OK if the service is healthy.
+      responses:
+        '200':
+          description: Service is healthy
+    get:
+      tags: [system]
+      summary: Health check with details
+      description: |
+        Health check endpoint with detailed status information.
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [healthy, degraded]
+                  timestamp:
+                    type: string
+                    format: date-time
+                  version:
+                    type: string
+                  checks:
+                    type: object
+                    properties:
+                      database:
+                        type: object
+                        properties:
+                          status:
+                            type: string
+                            enum: [up, down]
+                      storage:
+                        type: object
+                        properties:
+                          status:
+                            type: string
+                            enum: [writable, read_only, down]
+                          free_space_gb:
+                            type: number
+                            format: float
+                            minimum: 0
+                      models_loaded:
+                        type: boolean
+                        description: Whether all required ML models are loaded

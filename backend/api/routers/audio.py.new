@@ -1,0 +1,183 @@
+from fastapi import APIRouter, UploadFile, File, HTTPException, Depends, Query, BackgroundTasks
+from fastapi.responses import JSONResponse
+from pathlib import Path
+import shutil
+import uuid
+import os
+from typing import List, Optional, Dict, Any
+import logging
+from sqlalchemy.orm import Session
+
+from tasks import get_task_manager, AudioProcessingTask, TaskStatus
+from speaker_manager import get_speaker_manager, Speaker
+from models import get_db, ProcessedFile, SessionLocal
+import json
+
+router = APIRouter(prefix="/api/audio", tags=["audio"])
+logger = logging.getLogger(__name__)
+
+@router.post("/upload/batch")
+async def upload_batch_audio(
+    files: List[UploadFile] = File(...),
+    language: str = "ru",
+    db: Session = Depends(get_db)
+):
+    """
+    Upload multiple audio files for batch processing.
+    
+    Files will be checked for duplicates before processing. If a file with the same
+    content hash already exists in the database, it will be skipped.
+    
+    Returns:
+        dict: Task information including status of each file
+    """
+    if not files:
+        raise HTTPException(status_code=400, detail="No files provided")
+    
+    try:
+        task_manager = get_task_manager()
+        task_id = task_manager.create_task(language=language)
+        
+        # Create task directory structure
+        task_dir = Path("data/audio_processing") / task_id
+        upload_dir = task_dir / "uploads"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        
+        saved_files = []
+        duplicate_files = []
+        
+        for file in files:
+            # Validate file type
+            if not file.filename.lower().endswith(('.wav', '.mp3', '.ogg', '.flac', '.m4a')):
+                logger.warning(f"Skipping unsupported file type: {file.filename}")
+                continue
+                
+            try:
+                # Save the file to a temporary location to compute hash
+                temp_file_path = upload_dir / f"temp_{file.filename}"
+                with open(temp_file_path, "wb") as buffer:
+                    shutil.copyfileobj(file.file, buffer)
+                
+                # Check if file already exists in database
+                if ProcessedFile.is_file_processed(db, str(temp_file_path)):
+                    logger.info(f"Skipping duplicate file: {file.filename}")
+                    duplicate_files.append({
+                        "filename": file.filename,
+                        "status": "duplicate",
+                        "message": "File already exists in database"
+                    })
+                    temp_file_path.unlink()  # Remove temp file
+                    continue
+                
+                # If not a duplicate, move to final location
+                file_path = upload_dir / file.filename
+                temp_file_path.rename(file_path)
+                saved_files.append(str(file_path))
+                
+            except Exception as e:
+                logger.error(f"Error processing file {file.filename}: {str(e)}", exc_info=True)
+                if temp_file_path.exists():
+                    temp_file_path.unlink()
+        
+        response = {
+            "status": "processing",
+            "task_id": task_id,
+            "total_files": len(files),
+            "processed_files": len(saved_files),
+            "duplicate_files": duplicate_files
+        }
+        
+        if saved_files:
+            # Add files to task and start processing
+            task_manager.add_files_to_task(task_id, saved_files)
+            response["status"] = "transcribing"
+        elif not duplicate_files:
+            # No files to process and no duplicates (all files failed)
+            response["status"] = "failed"
+            response["message"] = "No valid files to process"
+        
+        return response
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error processing batch upload: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/upload")
+async def upload_audio(
+    file: UploadFile = File(...),
+    language: str = "ru",
+    db: Session = Depends(get_db)
+):
+    """
+    Upload a single audio file for processing.
+    
+    This is a convenience wrapper around the batch upload endpoint.
+    If the file already exists in the database, it will be skipped.
+    """
+    result = await upload_batch_audio([file], language, db)
+    
+    # If there was only one file and it was a duplicate, return a more specific message
+    if result.get("duplicate_files") and len(result["duplicate_files"]) == 1:
+        return {
+            "status": "skipped",
+            "message": "File already exists in database",
+            "filename": result["duplicate_files"][0]["filename"]
+        }
+    
+    return result
+
+# Rest of the file remains unchanged...
+
+@router.get("/tasks/{task_id}")
+async def get_task_status(
+    task_id: str,
+    include_files: bool = Query(True, description="Include detailed file information in the response")
+):
+    """
+    Get the status of an audio processing task.
+    
+    Args:
+        task_id: ID of the task to retrieve
+        include_files: Whether to include detailed file information
+        
+    Returns:
+        dict: Task status with optional file details
+    """
+    task_manager = get_task_manager()
+    task = task_manager.get_task(task_id)
+    
+    if not task:
+        raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
+    
+    # Calculate completed count
+    completed = sum(1 for f in task["files"] if f["status"] == TaskStatus.COMPLETED.value)
+    
+    response = {
+        "task_id": task_id,
+        "status": task["status"],
+        "progress": {
+            "current": task["progress"]["current"],
+            "total": task["progress"]["total"],
+            "completed": completed
+        },
+        "created_at": task["created_at"],
+        "updated_at": task["updated_at"],
+        "language": task["language"]
+    }
+    
+    if include_files:
+        response["files"] = [{
+            "filename": f["filename"],
+            "status": f["status"],
+            "details": f.get("details"),
+            "result": f.get("result"),
+            "started_at": f.get("started_at"),
+            "completed_at": f.get("completed_at"),
+            "error": f.get("error")
+        } for f in task["files"]]
+    
+    return response
+
+# ... rest of the file remains unchanged ...

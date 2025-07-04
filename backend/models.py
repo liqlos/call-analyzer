@@ -1,0 +1,144 @@
+from datetime import datetime
+from sqlalchemy import Column, Integer, String, DateTime, Boolean, JSON, create_engine, Float
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import sessionmaker, scoped_session
+import hashlib
+import os
+from pathlib import Path
+
+# Database setup
+# Store SQLite DB in /data (mounted volume) by default so settings persist across container restarts
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:////data/call_analyzer.db")
+engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {})
+SessionLocal = scoped_session(sessionmaker(autocommit=False, autoflush=False, bind=engine))
+Base = declarative_base()
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+class ProcessedFile(Base):
+    """Model to track processed audio files and their hashes."""
+    __tablename__ = "processed_files"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    file_hash = Column(String(64), unique=True, index=True, nullable=False)
+    file_path = Column(String, nullable=False)
+    file_name = Column(String, nullable=False)
+    file_size = Column(Integer, nullable=False)
+    processed_at = Column(DateTime, default=datetime.utcnow)
+    transcription_path = Column(String, nullable=True)
+    language = Column(String(10), default="ru")
+    file_metadata = Column(JSON, default={})  # Renamed from 'metadata' to avoid SQLAlchemy conflict
+    model_used = Column(String(50), nullable=True)  # Track which model was used for processing
+    processing_time = Column(Float, nullable=True)  # Track processing time in seconds
+    
+    @classmethod
+    def compute_file_hash(cls, file_path: str, chunk_size: int = 65536) -> str:
+        """Compute SHA-256 hash of a file."""
+        sha256_hash = hashlib.sha256()
+        with open(file_path, "rb") as f:
+            for byte_block in iter(lambda: f.read(chunk_size), b""):
+                sha256_hash.update(byte_block)
+        return sha256_hash.hexdigest()
+    
+    @classmethod
+    def is_file_processed(cls, db, file_path: str) -> bool:
+        """Check if a file has already been processed."""
+        if not os.path.exists(file_path):
+            return False
+            
+        file_hash = cls.compute_file_hash(file_path)
+        return db.query(cls).filter(cls.file_hash == file_hash).first() is not None
+    
+    @classmethod
+    def mark_as_processed(
+        cls, 
+        db, 
+        file_path: str, 
+        transcription_path: str = None, 
+        language: str = "ru",
+        metadata: dict = None,
+        model_used: str = None,
+        processing_time: float = None
+    ) -> 'ProcessedFile':
+        """Mark a file as processed in the database."""
+        if not os.path.exists(file_path):
+            raise FileNotFoundError(f"File not found: {file_path}")
+            
+        file_hash = cls.compute_file_hash(file_path)
+        file_stat = os.stat(file_path)
+        
+        processed_file = ProcessedFile(
+            file_hash=file_hash,
+            file_path=str(file_path),
+            file_name=os.path.basename(file_path),
+            file_size=file_stat.st_size,
+            transcription_path=str(transcription_path) if transcription_path else None,
+            language=language,
+            file_metadata=metadata or {},
+            model_used=model_used,
+            processing_time=processing_time
+        )
+        
+        db.add(processed_file)
+        db.commit()
+        db.refresh(processed_file)
+        return processed_file
+
+# -------------------------------------------------
+# Application configuration (settings) model
+# -------------------------------------------------
+class AppConfig(Base):
+    """Stores application-wide configuration editable via Settings page."""
+    __tablename__ = "app_config"
+
+    id = Column(Integer, primary_key=True, default=1)
+    huggingface_token = Column(String, nullable=True)
+    whisper_model = Column(String, nullable=True)
+    language = Column(String(10), nullable=True, default="ru")
+    speaker_similarity = Column(Float, nullable=True)  # Min similarity threshold for speaker matching
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    @classmethod
+    def get_config(cls, db):
+        return db.query(cls).filter(cls.id == 1).first()
+
+    @classmethod
+    def get_or_create(cls, db):
+        cfg = cls.get_config(db)
+        if cfg is None:
+            cfg = cls(id=1)
+            db.add(cfg)
+            db.commit()
+            db.refresh(cfg)
+        return cfg
+
+    @classmethod
+    def save_config(cls, db, **kwargs):
+        cfg = cls.get_or_create(db)
+        for key, value in kwargs.items():
+            if value is not None:
+                setattr(cfg, key, value)
+        db.commit()
+        db.refresh(cfg)
+        return cfg
+
+# Create tables
+def init_db():
+    Base.metadata.create_all(bind=engine)
+
+# Initialize database on import
+init_db()
+
+# --- Ensure new columns exist in existing SQLite DB (rudimentary migration) ---
+if engine.url.get_backend_name() == "sqlite":
+    from sqlalchemy import inspect, text
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        columns = [col["name"] for col in insp.get_columns("app_config")]
+        if "speaker_similarity" not in columns:
+            conn.execute(text("ALTER TABLE app_config ADD COLUMN speaker_similarity FLOAT"))

@@ -1,0 +1,28 @@
+# Call Analyzer – Git ignore rules
+# OS / IDE
+.DS_Store
+.idea/
+
+# Python + Node environment
+__pycache__/
+*.py[cod]
+node_modules/
+
+# Dotenv / secrets
+.env
+
+# Logs
+*.log
+frontend-build.log
+
+# Runtime data – persisted in Docker volume, not in repo
+data/
+!data/README.md
+
+# Docker
+*.tar
+
+# Misc
+coverage/
+/backend/data/
+.env
