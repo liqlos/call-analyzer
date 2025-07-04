@@ -1,0 +1,97 @@
+# Environment variables (see .env.example)
+x-shared-env: &shared-env
+  UPLOAD_FOLDER: /app/data/uploads
+  INDEX_DIR: /data/indices
+  HF_HOME: /data/huggingface
+  WHISPER_MODEL: ${WHISPER_MODEL:-tiny}
+  DEVICE: ${DEVICE:-cuda}
+  DIARIZATION_ENABLED: ${DIARIZATION_ENABLED:-true}
+  HUGGINGFACE_TOKEN: ${HUGGINGFACE_TOKEN:-}
+  PYANNOTE_CACHE: /data/pyannote/cache
+  WORKERS: ${WORKERS:-1}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  # Set environment variables for Hugging Face and PyAnnote
+  XDG_CACHE_HOME: /data/huggingface
+  HUGGINGFACE_HUB_CACHE: /data/huggingface/hub
+  TRANSFORMERS_CACHE: /data/huggingface/transformers
+  TORCH_HOME: /data/huggingface/torch
+  MPLCONFIGDIR: /data/matplotlib
+
+services:
+  # Frontend service
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: call-analyzer-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["node", "server.js"]
+    restart: unless-stopped
+    networks:
+      - call-analyzer-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--method=GET", "--output-document=-", "http://localhost:3000"]
+      interval: 45s
+      timeout: 30s
+      retries: 3
+      start_period: 30s
+
+  # Backend API service
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: call-analyzer-api
+    ports:
+      - "8000:8000"
+    environment:
+      <<: *shared-env
+      PYTHONUNBUFFERED: 1
+      ENVIRONMENT: production
+      MODEL_CACHE_DIR: /data/models
+      AUDIO_PROCESSING_DIR: /data/audio_processing
+      SPEAKER_EMBEDDINGS_DIR: /data/speakers/embeddings
+      SPEAKER_METADATA_DIR: /data/speakers/metadata
+      # Increase timeout for model loading
+      UVICORN_TIMEOUT: 900
+      # Allow model downloads on first run (cached in call_analyzer_data volume)
+      TRANSFORMERS_OFFLINE: 0
+      HF_DATASETS_OFFLINE: 0
+      AUTO_REBUILD_INDEX: ${AUTO_REBUILD_INDEX:-false}
+    volumes:
+      - call_analyzer_data:/app/data
+      - call_analyzer_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--method=GET", "--output-document=-", "http://localhost:8000/health"]
+      interval: 45s
+      timeout: 30s
+      retries: 3
+      start_period: 300s
+    networks:
+      - call-analyzer-network
+    # GPU support - uncomment if you have NVIDIA GPU and nvidia-container-runtime installed
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+
+# Named volumes for persistent data
+volumes:
+  # Application data (uploads, indices, model cache, etc.)
+  call_analyzer_data:
+    driver: local
+
+# Networks configuration
+networks:
+  call-analyzer-network:
+    driver: bridge
