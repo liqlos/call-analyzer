@@ -16,7 +16,7 @@ import shutil
 # Database imports
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from models import ProcessedFile, Base
+from models import ProcessedFile, Base, TaskRecord, TaskFileRecord
 
 # Speech-to-text imports
 from speech_to_text import SpeechToTextProcessor
@@ -136,6 +136,227 @@ class AudioProcessingTask:
         return result
 
 class TaskManager:
+    FILE_WAIT_TIMEOUT = int(os.getenv("FILE_WAIT_TIMEOUT", "30"))  # seconds to wait for missing uploads
+    # ----------------------
+    # Persistence helpers
+    # ----------------------
+    def _persist_new_task(self, task: 'AudioProcessingTask') -> None:
+        """Insert a new TaskRecord row if it does not exist."""
+        db = self.SessionLocal()
+        try:
+            if not db.query(TaskRecord).filter(TaskRecord.id == task.task_id).first():
+                db.add(TaskRecord(
+                    id=task.task_id,
+                    language=task.language,
+                    status=task.status.value,
+                    created_at=task.created_at,
+                    updated_at=task.updated_at,
+                ))
+                db.commit()
+        finally:
+            db.close()
+
+    def _persist_new_file(self, task_id: str, filename: str, file_path: Optional[str] = None) -> None:
+        db = self.SessionLocal()
+        try:
+            if not db.query(TaskFileRecord).filter(
+                TaskFileRecord.task_id == task_id,
+                TaskFileRecord.filename == filename
+            ).first():
+                db.add(TaskFileRecord(
+                    task_id=task_id,
+                    filename=filename,
+                    file_path=file_path,
+                    status="pending",
+                ))
+                db.commit()
+        finally:
+            db.close()
+
+    def resume_incomplete_tasks(self) -> int:
+        """
+        Load tasks from the database (plus any orphan task directories) into memory and
+        resume processing for any task that still has files in a non-terminal state.
+
+        Returns
+        -------
+        int
+            Number of tasks that were resumed.
+        """
+        db = self.SessionLocal()
+        resumed = 0
+        try:
+            # Pull all task records from DB
+            records: List[TaskRecord] = db.query(TaskRecord).all()
+            existing_ids = {r.id for r in records}
+
+            # Detect orphan task directories that pre-date DB persistence
+            for dir_entry in self.output_dir.iterdir():
+                if not dir_entry.is_dir():
+                    continue
+                candidate = dir_entry.name
+                if candidate in existing_ids:
+                    continue
+                try:
+                    uuid.UUID(candidate)
+                except ValueError:
+                    # Not a task folder (e.g. some other directory)
+                    continue
+                # Create a synthetic TaskRecord so that the task becomes visible
+                new_rec = TaskRecord(
+                    id=candidate,
+                    status=TaskStatus.PENDING.value,
+                    language="ru",
+                )
+                db.add(new_rec)
+                db.commit()
+                records.append(new_rec)
+                existing_ids.add(candidate)
+
+            # Reconstruct tasks and resume where needed
+            for rec in records:
+                if rec.id in self.tasks:
+                    continue  # already loaded in memory
+
+                try:
+                    rec_status_enum = TaskStatus(rec.status)
+                except ValueError:
+                    rec_status_enum = TaskStatus.PENDING
+
+                task = AudioProcessingTask(
+                    task_id=rec.id,
+                    output_dir=str(self.output_dir / rec.id),
+                    language=rec.language,
+                    status=rec_status_enum,
+                )
+
+                # Fetch file rows for the task
+                file_rows: List[TaskFileRecord] = (
+                    db.query(TaskFileRecord)
+                    .filter(TaskFileRecord.task_id == rec.id)
+                    .all()
+                )
+
+                # If none exist, reconstruct from uploads dir
+                if not file_rows:
+                    uploads_dir = Path(task.output_dir) / "uploads"
+                    if uploads_dir.exists():
+                        for up_file in uploads_dir.iterdir():
+                            if up_file.is_file():
+                                self._persist_new_file(rec.id, up_file.name, str(up_file))
+                                file_rows.append(
+                                    TaskFileRecord(
+                                        task_id=rec.id,
+                                        filename=up_file.name,
+                                        status=TaskStatus.PENDING.value,
+                                    )
+                                )
+
+                # Build FileProcessingStatus list
+                for fr in file_rows:
+                    try:
+                        fr_status_enum = TaskStatus(fr.status)
+                    except ValueError:
+                        fr_status_enum = TaskStatus.PENDING
+                    task.files.append(
+                        FileProcessingStatus(filename=fr.filename, status=fr_status_enum)
+                    )
+
+                task._update_overall_progress()
+
+                # DEBUG: log counts of file statuses in this task
+                logger.info(
+                    "Task %s files: %s",
+                    task.task_id,
+                    {s.value: sum(1 for f in task.files if f.status == s) for s in (
+                        TaskStatus.PENDING,
+                        TaskStatus.UPLOADING,
+                        TaskStatus.TRANSCRIBATION,
+                        TaskStatus.COMPLETED,
+                        TaskStatus.FAILED,
+                    )},
+                )
+                self.tasks[task.task_id] = task
+                logger.info("Task %s: reconstructed with status %s (completed=%d, failed=%d, pending=%d, uploading=%d, transcribation=%d)",
+                            task.task_id,
+                            task.status.value,
+                            sum(1 for f in task.files if f.status == TaskStatus.COMPLETED),
+                            sum(1 for f in task.files if f.status == TaskStatus.FAILED),
+                            sum(1 for f in task.files if f.status == TaskStatus.PENDING),
+                            sum(1 for f in task.files if f.status == TaskStatus.UPLOADING),
+                            sum(1 for f in task.files if f.status == TaskStatus.TRANSCRIBATION))
+                # If DB status is stale (e.g., previously left in 'transcribation'), update it now
+                if task.status in (
+                    TaskStatus.COMPLETED,
+                    TaskStatus.FAILED,
+                    TaskStatus.CANCELLED,
+                ):
+                    self._update_task_record_status(task)
+
+                if any(
+                    f.status in (
+                        TaskStatus.PENDING,
+                        TaskStatus.UPLOADING,
+                        TaskStatus.TRANSCRIBATION,
+                    )
+                    for f in task.files
+                ):
+                    self._start_processing(task.task_id)
+                    resumed += 1
+        finally:
+            db.close()
+
+        logger.info("Resumed %d incomplete tasks from DB", resumed)
+        return resumed
+
+
+
+    # ----------------------
+    # Persistence update helpers
+    # ----------------------
+    def _update_file_record(self, task_id: str, filename: str, status: str, result_json: Optional[Dict] = None, error: Optional[str] = None):
+        """Persist status update for a single file."""
+        db = self.SessionLocal()
+        try:
+            rec = db.query(TaskFileRecord).filter(TaskFileRecord.task_id == task_id, TaskFileRecord.filename == filename).first()
+            if rec:
+                rec.status = status
+                rec.result_json = result_json
+                rec.updated_at = datetime.datetime.utcnow().timestamp()
+                db.commit()
+        finally:
+            db.close()
+
+    def _update_task_record_status(self, task: 'AudioProcessingTask'):
+        """Persist overall task status to DB."""
+        db = self.SessionLocal()
+        try:
+            rec = db.query(TaskRecord).filter(TaskRecord.id == task.task_id).first()
+            if rec:
+                rec.status = task.status.value
+                rec.updated_at = datetime.datetime.utcnow().timestamp()
+                db.commit()
+        finally:
+            db.close()
+
+    def update_file_status(self, task_id: str, filename: str, status: TaskStatus, error: Optional[str] = None, result: Optional[Dict] = None):
+        """Central method to update in-memory and DB status of a file."""
+        with self.lock:
+            if task_id not in self.tasks:
+                logger.warning("Task %s not found when updating file status", task_id)
+                return
+            task = self.tasks[task_id]
+            task.update_file_status(filename, status, error=error, result=result)  # type: ignore
+            logger.info("Task %s: file '%s' status -> %s", task_id, filename, status.value)
+            # Persist file
+            self._update_file_record(task_id, filename, status.value, result_json=result, error=error)
+            # If overall task reached a terminal state, persist task status
+            if task.status in (TaskStatus.COMPLETED, TaskStatus.FAILED):
+                self._update_task_record_status(task)
+
+    # ----------------------
+    # Standard TaskManager API
+    # ----------------------
     def __init__(self, output_dir: str, model_name: str = "medium"):
         self.tasks: Dict[str, AudioProcessingTask] = {}
         self.output_dir = Path(output_dir)
@@ -224,6 +445,9 @@ class TaskManager:
         
         with self.lock:
             self.tasks[task_id] = task
+
+        # Persist task
+        self._persist_new_task(task)
         
         return task_id
         
@@ -246,8 +470,11 @@ class TaskManager:
             
             # Add files to task with full path
             for file_path in file_paths:
-                # Store both the basename and full path
-                task.add_file(os.path.basename(file_path), file_path=file_path)
+                logger.info("Task %s: processing file '%s'", task_id, file_path)
+                filename = os.path.basename(file_path)
+                task.add_file(filename, file_path=file_path)
+                # Persist file record with absolute path
+                self._persist_new_file(task_id, filename, file_path)
                 
             # If this is the first batch of files, start processing
             if len(task.files) == len(file_paths):
@@ -264,38 +491,103 @@ class TaskManager:
         )
         thread.start()
     
+    def _load_task_from_db(self, task_id: str) -> Optional['AudioProcessingTask']:
+        """Reconstruct a task from the DB if it is not currently in memory."""
+        db = self.SessionLocal()
+        try:
+            rec = db.query(TaskRecord).filter(TaskRecord.id == task_id).first()
+            if not rec:
+                return None
+            try:
+                rec_status_enum = TaskStatus(rec.status)
+            except ValueError:
+                rec_status_enum = TaskStatus.PENDING
+            task = AudioProcessingTask(
+                task_id=rec.id,
+                output_dir=str(self.output_dir / rec.id),
+                language=rec.language,
+                status=rec_status_enum,
+            )
+            # Load file rows
+            files = db.query(TaskFileRecord).filter(TaskFileRecord.task_id == rec.id).all()
+            if not files:
+                uploads_dir = Path(task.output_dir) / "uploads"
+                if uploads_dir.exists():
+                    for up_file in uploads_dir.iterdir():
+                        if up_file.is_file():
+                            filename = up_file.name
+                            self._persist_new_file(rec.id, filename, str(up_file))
+                            files.append(TaskFileRecord(task_id=rec.id, filename=filename, status="pending"))
+            for fr in files:
+                try:
+                    fr_status_enum = TaskStatus(fr.status)
+                except ValueError:
+                    fr_status_enum = TaskStatus.PENDING
+                fps = FileProcessingStatus(filename=fr.filename, status=fr_status_enum)
+                if fr.file_path:
+                    fps.result = {"file_path": fr.file_path}
+                task.files.append(fps)
+            task._update_overall_progress()
+            self.tasks[task_id] = task
+            return task
+        finally:
+            db.close()
+
     def get_task(self, task_id: str) -> Optional[Dict]:
         """
-        Get task information by ID.
-        
-        Args:
-            task_id: Task ID
-            
-        Returns:
-            Task information as a dictionary, or None if not found
+        Get task information by ID. Will attempt lazy DB load if not present in memory.
         """
         with self.lock:
             task = self.tasks.get(task_id)
-            return task.to_dict() if task else None
+        if not task:
+            task = self._load_task_from_db(task_id)
+        return task.to_dict() if task else None
     
     def list_tasks(self, limit: int = 100, offset: int = 0) -> List[Dict]:
-        """
-        List all tasks with pagination.
+        """Return paginated tasks ordered by creation time (newest first)."""
+        db = self.SessionLocal()
+        try:
+            records: List[TaskRecord] = (
+                db.query(TaskRecord)
+                .order_by(TaskRecord.created_at.desc())
+                .offset(offset)
+                .limit(limit)
+                .all()
+            )
+            task_dicts: List[Dict] = []
+            for rec in records:
+                task = self.tasks.get(rec.id) or self._load_task_from_db(rec.id)
+                if task:
+                    task_dicts.append(task.to_dict())
+            return task_dicts
+        finally:
+            db.close()
+
         
-        Args:
-            limit: Maximum number of tasks to return
-            offset: Number of tasks to skip
-            
-        Returns:
-            List of task dictionaries
+
         """
         with self.lock:
             tasks = list(self.tasks.values())
             # Sort by creation time, newest first
             tasks.sort(key=lambda t: t.created_at, reverse=True)
-            return [t.to_dict() for t in tasks[offset:offset + limit]]
+            
+            # Get tasks from DB
+            db = self.SessionLocal()
+            try:
+                db_tasks = db.query(TaskRecord).offset(offset).limit(limit).all()
+                db_tasks = [task.to_dict() for task in db_tasks]
+            finally:
+                db.close()
+            
+            # Combine in-memory and DB tasks
+            tasks = tasks[offset:offset + limit] + db_tasks
+        """
+        # LEGACY LIST_TASKS DUPLICATE BLOCK END
+            
+
     
     def _process_audio_task(self, task_id: str) -> None:
+        logger.info("Task %s: starting processing thread", task_id)
         """
         Process audio files in a background thread.
         
@@ -309,14 +601,17 @@ class TaskManager:
             
             task = self.tasks[task_id]
             task.status = TaskStatus.TRANSCRIBATION
-            task.updated_at = time.time()
-            
-            # Get list of files to process
-            files_to_process = [f for f in task.files if f.status == TaskStatus.PENDING]
-            
-            if not files_to_process:
-                logger.info(f"No files to process for task {task_id}")
-                return
+        # Persist task status
+        self._update_task_record_status(task)
+        task.updated_at = time.time()
+
+        # Get list of files to process
+        files_to_process = [f for f in task.files if f.status in (TaskStatus.PENDING, TaskStatus.TRANSCRIBATION, TaskStatus.UPLOADING)]
+        logger.info("Task %s: files to process before loop: %s", task_id, [f"{fs.filename}:{fs.status.value}" for fs in files_to_process])
+
+        if not files_to_process:
+            logger.info(f"No files to process for task {task_id}")
+            return
         
         try:
             db = self.SessionLocal()
@@ -330,29 +625,48 @@ class TaskManager:
                     if file_path and os.path.exists(file_path):
                         audio_path = Path(file_path)
                     else:
-                        # Try the uploads directory as fallback
+                        # Try the per-task uploads directory as fallback
                         audio_path = Path(task.output_dir) / "uploads" / filename
+                        # Global uploads directory fallback
+                        if not audio_path.exists():
+                            global_upload = Path(os.getenv("UPLOAD_FOLDER", "/data/uploads")) / filename
+                            audio_path = global_upload
                     
-                    # Skip if file doesn't exist
+                    # Wait for file to appear if missing
                     if not audio_path.exists():
-                        task.update_file_status(filename, TaskStatus.FAILED, f"File not found: {audio_path}")
-                        continue
-                        
+                        waited = 0
+                        while waited < self.FILE_WAIT_TIMEOUT and not audio_path.exists():
+                            time.sleep(1)
+                            waited += 1
+                        if not audio_path.exists():
+                            logger.warning(
+                                "Task %s: file not found after %d s '%s' (mark failed)",
+                                task_id,
+                                waited,
+                                filename,
+                            )
+                            self.update_file_status(
+                                task_id,
+                                filename,
+                                TaskStatus.FAILED,
+                                f"File not found after resume: {filename}",
+                            )
+                            continue
+
                     # Check if file is already processed
                     file_hash = ProcessedFile.compute_file_hash(str(audio_path))
-                    existing_file = db.query(ProcessedFile).filter(ProcessedFile.file_hash == file_hash).first()
-                    
-                    if existing_file:
-                        logger.info(f"Skipping duplicate file (already processed): {filename}")
-                        task.update_file_status(
-                            filename, 
+                    if db.query(ProcessedFile).filter(ProcessedFile.file_hash == file_hash).first():
+                        logger.info("Task %s: skipping duplicate file %s", task_id, filename)
+                        self.update_file_status(
+                            task_id,
+                            filename,
                             TaskStatus.COMPLETED,
-                            result={"message": "Skipped - already processed"}
+                            result={"message": "Skipped - already processed"},
                         )
                         continue
-                        
+                    
                     # Update file status to processing
-                    task.update_file_status(filename, TaskStatus.TRANSCRIBATION)
+                    self.update_file_status(task_id, filename, TaskStatus.TRANSCRIBATION)
                     
                     try:
                         # Create directory for this file's output
@@ -405,7 +719,7 @@ class TaskManager:
                         db.commit()
                         
                         # Update task status
-                        task.update_file_status(
+                        self.update_file_status(task_id, 
                             filename,
                             TaskStatus.COMPLETED,
                             result=result
@@ -418,7 +732,7 @@ class TaskManager:
                         error_msg = f"Error processing file {filename}: {str(e)}"
                         logger.error(error_msg)
                         logger.error(traceback.format_exc())
-                        task.update_file_status(
+                        self.update_file_status(task_id, 
                             filename,
                             TaskStatus.FAILED,
                             error=error_msg
@@ -435,6 +749,7 @@ class TaskManager:
                                 task.error = "Some files failed to process"
                             else:
                                 task.status = TaskStatus.COMPLETED
+                                self._update_task_record_status(task)
                             task.updated_at = time.time()
                 
                 logger.info(f"Task {task_id} completed")
