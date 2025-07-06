@@ -186,10 +186,13 @@ def create_app():
             # Initialize task manager (uses same model as env)
             from tasks import init_task_manager
             model_name_env = _get_startup_whisper_model()
-            init_task_manager(
+            tm = init_task_manager(
                 output_dir="/app/data/audio_processing",
                 model_name=model_name_env
             )
+            # Resume any incomplete tasks persisted in DB
+            resume_count = tm.resume_incomplete_tasks()
+            logger.info("Resumed %d incomplete tasks on startup", resume_count)
             os.makedirs("/app/data/audio_processing", exist_ok=True)
             os.makedirs("/app/data/speakers", exist_ok=True)
             logger.info("Ensured all required directories exist")

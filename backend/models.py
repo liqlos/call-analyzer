@@ -90,6 +90,29 @@ class ProcessedFile(Base):
         return processed_file
 
 # -------------------------------------------------
+# Task persistence models
+# -------------------------------------------------
+class TaskRecord(Base):
+    __tablename__ = "tasks"
+
+    id = Column(String, primary_key=True)
+    language = Column(String, default="ru")
+    status = Column(String, default="pending")  # pending, running, done
+    created_at = Column(Float, default=lambda: datetime.utcnow().timestamp())
+    updated_at = Column(Float, default=lambda: datetime.utcnow().timestamp())
+
+
+class TaskFileRecord(Base):
+    __tablename__ = "task_files"
+
+    task_id = Column(String, primary_key=True)
+    filename = Column(String, primary_key=True)
+    file_path = Column(String, nullable=True)  # absolute path of the uploaded file on disk
+    status = Column(String, default="pending")   # pending, processing, done, failed
+    result_json = Column(JSON, nullable=True)
+    updated_at = Column(Float, default=lambda: datetime.utcnow().timestamp())
+
+# -------------------------------------------------
 # Application configuration (settings) model
 # -------------------------------------------------
 class AppConfig(Base):
@@ -142,3 +165,8 @@ if engine.url.get_backend_name() == "sqlite":
         columns = [col["name"] for col in insp.get_columns("app_config")]
         if "speaker_similarity" not in columns:
             conn.execute(text("ALTER TABLE app_config ADD COLUMN speaker_similarity FLOAT"))
+
+        # ---- rudimentary migration for task_files.file_path ----
+        columns_tf = [col["name"] for col in insp.get_columns("task_files")]
+        if "file_path" not in columns_tf:
+            conn.execute(text("ALTER TABLE task_files ADD COLUMN file_path TEXT"))

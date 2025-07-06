@@ -1,12 +1,12 @@
 /* eslint-disable @typescript-eslint/ban-ts-comment, @typescript-eslint/no-unused-vars, @typescript-eslint/no-explicit-any */
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { ArrowUpTrayIcon, ArrowPathIcon, CheckCircleIcon, XCircleIcon, ClockIcon } from '@heroicons/react/24/outline';
 import { toast } from 'react-hot-toast';
 import Link from 'next/link';
-import { uploadFiles, rebuildIndex, getTaskStatus, getRebuildStatus, cleanData } from '@/lib/api';
+import { uploadFiles, rebuildIndex, getTaskStatus, getRebuildStatus, cleanData, resumeTasks, listTasks, Task } from '@/lib/api';
 
 const STORAGE_KEY = 'call_analyzer_upload_state';
 
@@ -40,11 +40,19 @@ interface UploadedFile {
   error?: string;
 }
 
+const TASK_PAGE_SIZE = 50;
+
 export default function UploadPage() {
   const saved = loadState();
   const [files, setFiles] = useState<UploadedFile[]>(() => saved?.files ?? []);
   const [isRebuilding, setIsRebuilding] = useState(false);
+  const [isResuming, setIsResuming] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
+  // Task list paging state
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [taskOffset, setTaskOffset] = useState(0);
+  const [hasMoreTasks, setHasMoreTasks] = useState(true);
+  const loadingTasksRef = useRef<boolean>(false);
   const [taskId, setTaskId] = useState<string | null>(() => saved?.taskId ?? null);
 
   const [rebuildStatus, setRebuildStatus] = useState<{
@@ -56,6 +64,50 @@ export default function UploadPage() {
   }>({ status: 'idle', message: '' });
   
   const [pollingInterval, setPollingInterval] = useState<ReturnType<typeof setInterval> | null>(null);
+
+  // -------------------
+  // Task list helpers
+  // -------------------
+  const loadMoreTasks = useCallback(async () => {
+    if (loadingTasksRef.current || !hasMoreTasks) return;
+    loadingTasksRef.current = true;
+    try {
+      const page = await listTasks(TASK_PAGE_SIZE, taskOffset);
+      setTasks(prev => [...prev, ...page]);
+      setTaskOffset(prev => prev + page.length);
+      if (page.length < TASK_PAGE_SIZE) {
+        setHasMoreTasks(false);
+      }
+      // If no current task selected, pick the newest one
+      if (!taskId && page.length > 0) {
+        setTaskId(page[0].id);
+      }
+    } catch (e) {
+      console.error('Failed to load tasks', e);
+      toast.error('Failed to load tasks');
+    } finally {
+      loadingTasksRef.current = false;
+    }
+  }, [taskOffset, hasMoreTasks, taskId]);
+
+  // Initial fetch
+  useEffect(() => {
+    loadMoreTasks();
+  }, []);
+
+  // Infinite scroll observer
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!sentinelRef.current) return;
+    const observer = new IntersectionObserver(entries => {
+      const first = entries[0];
+      if (first.isIntersecting) {
+        loadMoreTasks();
+      }
+    }, { threshold: 1 });
+    observer.observe(sentinelRef.current);
+    return () => observer.disconnect();
+  }, [loadMoreTasks]);
 
   const onDrop = useCallback((acceptedFiles: File[]) => {
     const newFiles = acceptedFiles.map(file => ({
@@ -81,6 +133,38 @@ export default function UploadPage() {
     if (['mp3', 'wav', 'm4a'].includes(ext || '')) return 'audio';
     return 'unknown';
   }
+
+  const handleResume = async () => {
+    setTasks([]);
+    setTaskOffset(0);
+    setHasMoreTasks(true);
+    setIsResuming(true);
+    try {
+      const res = await resumeTasks();
+      toast.success(`Resumed ${res.resumed} tasks`);
+      await loadMoreTasks();
+      // Optionally re-fetch statuses
+    } catch (e) {
+      console.error('Resume error', e);
+      toast.error(e instanceof Error ? e.message : 'Failed to resume tasks');
+    } finally {
+      setIsResuming(false);
+    }
+  };
+
+  // When polling individual task, handle 404 by resetting to newest
+  const fetchTaskStatusSafe = useCallback(async (id: string) => {
+    try {
+      return await getTaskStatus(id);
+    } catch (e: any) {
+      if (e?.message?.includes('404')) {
+        // fallback: reload task list and pick newest
+        await loadMoreTasks();
+        return null;
+      }
+      throw e;
+    }
+  }, [loadMoreTasks]);
 
   const handleUpload = async () => {
     const filesToUpload = files.filter(f => f.status === 'pending');
@@ -170,7 +254,7 @@ export default function UploadPage() {
   useEffect(()=>{
     if(!taskId) return;
     const interval = setInterval(async ()=>{
-      const status = await getTaskStatus(taskId);
+      const status = await fetchTaskStatusSafe(taskId);
       console.log('polled task status', status);
       if(!status){
         // Task not found (e.g. deleted on backend). Stop polling and clear persisted task id.
@@ -427,6 +511,23 @@ export default function UploadPage() {
                 >
                   Upload All
                  </button>
+                 <button
+                    onClick={handleResume}
+                    disabled={isResuming}
+                    className={`inline-flex items-center px-3 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white ${
+                      isResuming ? 'bg-green-400 cursor-not-allowed' : 'bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500'
+                    }`}
+                  >
+                    {isResuming ? (
+                      <>
+                        <ArrowPathIcon className="animate-spin -ml-1 mr-2 h-4 w-4" />
+                        Resuming...
+                      </>
+                    ) : (
+                      'Resume Tasks'
+                    )}
+                  </button>
+                 <div ref={sentinelRef} />
                  <button
                    onClick={handleClearCompleted}
                    disabled={!files.some(f => f.status === 'success' || f.status === 'error')}

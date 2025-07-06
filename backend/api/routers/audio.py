@@ -355,6 +355,18 @@ async def list_tasks(
         "offset": offset
     }
 
+@router.post("/tasks/resume")
+async def resume_tasks():
+    """Resume incomplete tasks that were in progress before a shutdown/sleep."""
+    try:
+        task_manager = get_task_manager()
+        resumed = task_manager.resume_incomplete_tasks()
+        return {"status": "success", "resumed": resumed}
+    except Exception as e:
+        logger.error(f"Error resuming tasks: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.delete("/tasks/clear")
 async def clear_old_tasks(
     older_than_days: int = Query(7, ge=0, description="Remove tasks older than this many days")

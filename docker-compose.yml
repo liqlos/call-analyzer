@@ -9,7 +9,7 @@ x-shared-env: &shared-env
   HUGGINGFACE_TOKEN: "YOUR TOKEN HERE"  # Disable speaker diarization for now
   PYANNOTE_CACHE: /data/pyannote/cache
   WORKERS: ${WORKERS:-1}
-  LOG_LEVEL: INFO
+  LOG_LEVEL: DEBUG
   # Set environment variables for Hugging Face and PyAnnote
   XDG_CACHE_HOME: /data/huggingface
   HUGGINGFACE_HUB_CACHE: /data/huggingface/hub

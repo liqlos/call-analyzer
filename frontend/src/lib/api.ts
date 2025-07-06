@@ -245,6 +245,45 @@ export async function indexStatus(): Promise<boolean> {
   }
 }
 
+export interface TaskFile {
+  filename: string;
+  status: string;
+  progress: number;
+  error?: string;
+  result?: any;
+}
+
+export interface Task {
+  id: string;
+  status: string;
+  language: string;
+  progress: { current: number; total: number; percent: number };
+  files: TaskFile[];
+  created_at: number;
+  updated_at: number;
+  error?: string;
+}
+
+export async function listTasks(limit = 50, offset = 0): Promise<Task[]> {
+  const url = `${API_BASE_URL}/api/audio/tasks?limit=${limit}&offset=${offset}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Failed to list tasks: ${res.statusText}`);
+  const data = await res.json();
+  const tasksRaw = data?.tasks ?? [];
+  // Normalize backend field names so the frontend can rely on `id`
+  const tasks: Task[] = tasksRaw.map((t: any) => ({
+    ...t,
+    id: t.id ?? t.task_id ?? t.taskId ?? t.taskID, // fallbacks for various backend keys
+  }));
+  return tasks;
+}
+
+export async function resumeTasks(): Promise<{ success: boolean; resumed: number }> {
+  const res = await fetch(`${API_BASE_URL}/api/audio/tasks/resume`, { method: 'POST' });
+  if (!res.ok) throw new Error('Failed to resume tasks');
+  return await res.json();
+}
+
 export async function recomputeSpeakers(): Promise<{ speaker_count: number; processed_segments: number }> {
   const res = await fetch(`${API_BASE_URL}/api/audio/speakers/recompute`, { method: 'POST' });
   if (!res.ok) throw new Error('Failed to recompute speakers');
