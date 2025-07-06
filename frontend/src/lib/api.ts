@@ -3,7 +3,7 @@
 interface SearchParams {
   q: string;
   limit?: number;
-  // Add other specific search parameters here
+  speaker?: string;  // optional speaker filter
   [key: string]: string | number | boolean | undefined;
 }
 
@@ -12,7 +12,8 @@ interface SearchResult {
   text: string;
   start_time: number;
   end_time: number;
-  speaker: string;
+  speaker: string;           // speaker for matched segment
+  speakers: string[];        // all speakers in the call
   file_name: string;      // transcription json (legacy)
   audio_file: string;     // original audio file path or name
   score: number;
@@ -54,11 +55,14 @@ export interface Speaker {
   name: string;
   created_at?: number;
   updated_at?: number;
-  metadata?: Record<string, unknown>;
+  metadata?: {
+    name?: string;
+    [key: string]: unknown;
+  };
 }
 
 export async function listSpeakers(): Promise<Speaker[]> {
-  const res = await fetch(`${API_BASE_URL}/api/audio/speakers`);
+  const res = await fetch(`${API_BASE_URL}/api/audio/speakers`, { cache: 'no-store' });
   if (!res.ok) throw new Error('Failed to fetch speakers');
   const data = await res.json();
   return data?.speakers ?? [];
@@ -66,6 +70,7 @@ export async function listSpeakers(): Promise<Speaker[]> {
 
 export async function updateSpeakerName(id: string, name: string): Promise<Speaker> {
   const res = await fetch(`${API_BASE_URL}/api/audio/speakers/${id}`, {
+    cache: 'no-store',
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name }),
@@ -88,6 +93,7 @@ export async function search(params: SearchParams): Promise<SearchResponse> {
     console.log('Making search request to:', url);
     
     const response = await fetch(url, {
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
       },
@@ -284,11 +290,30 @@ export async function resumeTasks(): Promise<{ success: boolean; resumed: number
   return await res.json();
 }
 
-export async function recomputeSpeakers(): Promise<{ speaker_count: number; processed_segments: number }> {
+// Start background global speaker recompute task
+export async function startRecomputeSpeakers(): Promise<{ status: string }> {
   const res = await fetch(`${API_BASE_URL}/api/audio/speakers/recompute`, { method: 'POST' });
-  if (!res.ok) throw new Error('Failed to recompute speakers');
+  if (!res.ok) throw new Error('Failed to start speaker recompute');
   return await res.json();
 }
+
+// Poll background speaker recompute status
+export interface SpeakerRecomputeStatus {
+  status: 'idle' | 'running' | 'completed' | 'failed';
+  processed?: number;
+  percentage?: number;
+  current_file?: string;
+  error?: string;
+}
+
+export async function getSpeakerRecomputeStatus(): Promise<SpeakerRecomputeStatus> {
+  const res = await fetch(`${API_BASE_URL}/api/audio/speakers/recompute/status`, { cache: 'no-store' });
+  if (!res.ok) throw new Error('Failed to fetch recompute status');
+  return await res.json();
+}
+
+// Backwards compatibility alias
+export const recomputeSpeakers = startRecomputeSpeakers;
 
 export async function getRebuildStatus() {
   try {
@@ -309,6 +334,8 @@ export interface AppSettings {
   whisper_model: string | null;
   language: string | null;
   speaker_similarity: number | null;
+  min_speakers: number | null;
+  max_speakers: number | null;
   allow_model_change: boolean;
   allow_similarity_change: boolean;
 }
@@ -318,6 +345,8 @@ export interface UpdateSettingsPayload {
   whisper_model?: string | null;
   language?: string | null;
   speaker_similarity?: number | null;
+  min_speakers?: number | null;
+  max_speakers?: number | null;
 }
 
 export async function getSettings(): Promise<AppSettings> {

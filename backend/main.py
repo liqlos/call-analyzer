@@ -3,7 +3,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from typing import List, Optional, Dict, Any, Union
+from typing import List, Optional, Dict, Any, Union, Set
 import os
 import json
 import numpy as np
@@ -597,7 +597,8 @@ class SearchResult(BaseModel):
     start_time: float
     file_name: str  # transcription JSON file name (legacy)
     audio_file: str  # original audio file path or name
-    speaker: str
+    speaker: str  # speaker for the matched segment
+    speakers: List[str]  # all speakers present in the call (deduplicated, canonical IDs)
     score: float
 
 @app.on_event("startup")
@@ -736,7 +737,11 @@ async def rebuild_index(force: bool = False):
     }
 
 @app.get("/api/search")
-async def search(q: str = Query(..., min_length=1), k: int = Query(10, alias="limit")) -> List[SearchResult]:
+async def search(
+    q: str = Query(..., min_length=1),
+    k: int = Query(10, alias="limit"),
+    speaker: Optional[str] = Query(None, description="Filter results by speaker ID (canonical or alias)")
+) -> List[SearchResult]:
     # 'k' is number of results (alias 'limit' for frontend)
     if not model or not index:
         raise HTTPException(
@@ -761,6 +766,14 @@ async def search(q: str = Query(..., min_length=1), k: int = Query(10, alias="li
         k = min(k, 100)  # Limit max results
         distances, indices = index.search(query_embedding, k)
         
+        # Initialize speaker manager for canonical mapping (may raise if not yet initialized)
+        try:
+            sm = get_speaker_manager()
+        except Exception:
+            sm = None
+        # Canonical form of filter parameter (if provided)
+        canonical_filter = sm.canonicalize(speaker) if (speaker and sm) else speaker
+
         # Prepare results
         results = []
         for i, (idx, score) in enumerate(zip(indices[0], distances[0])):
@@ -768,17 +781,65 @@ async def search(q: str = Query(..., min_length=1), k: int = Query(10, alias="li
                 continue
 
             seg = segment_info[idx]
+            raw_seg_speaker = seg.get('speaker') or 'Unknown'
+            canonical_seg_speaker = sm.canonicalize(raw_seg_speaker) if sm else raw_seg_speaker
+            # Speaker filter (compare canonical IDs)
+            if canonical_filter and canonical_seg_speaker != canonical_filter:
+                continue
+
             file_id = seg.get('file_id') or seg.get('file_idx')  # backward compatibility
             if file_id is None or file_id not in file_mapping:
                 continue
             file_info = file_mapping[file_id]
+
+            # Helper to get display label for a speaker ID
+            def _speaker_label(sid: str) -> str:
+                if sm and sid in sm.speakers:
+                    sp = sm.speakers[sid]
+                    meta_name = None
+                    try:
+                        meta_name = sp.metadata.get("name") if sp.metadata else None
+                    except Exception:
+                        meta_name = None
+                    if isinstance(meta_name, str) and meta_name:
+                        return meta_name
+                    return sp.name or sid
+                return sid
+
+            # Collect all speakers (canonical IDs) present in this call/file
+            call_speaker_ids: Set[str] = set()
+            try:
+                seg_ids_for_file = file_info.get('segments', [])
+                if seg_ids_for_file:
+                    for sid in seg_ids_for_file:
+                        if sid < len(segment_info):
+                            s_spk_raw = segment_info[sid].get('speaker') or 'Unknown'
+                            s_spk_canon = sm.canonicalize(s_spk_raw) if sm else s_spk_raw
+                            call_speaker_ids.add(s_spk_canon)
+            except Exception:
+                # Fallback: at least include the segment speaker
+                call_speaker_ids.add(canonical_seg_speaker)
+
+            # Resolve display names
+            matched_speaker_name = (
+                sm.speakers[canonical_seg_speaker].metadata.get("name") if (sm and canonical_seg_speaker in sm.speakers and sm.speakers[canonical_seg_speaker].metadata and "name" in sm.speakers[canonical_seg_speaker].metadata)
+                else sm.speakers[canonical_seg_speaker].name if (sm and canonical_seg_speaker in sm.speakers)
+                else canonical_seg_speaker
+            )
+            call_speaker_names = set()
+            for sid in call_speaker_ids:
+                if sm and sid in sm.speakers:
+                    call_speaker_names.add(sm.speakers[sid].metadata.get("name") if (sm.speakers[sid].metadata and "name" in sm.speakers[sid].metadata) else sm.speakers[sid].name)
+                else:
+                    call_speaker_names.add(sid)
 
             results.append(SearchResult(
                 text=seg['text'],
                 start_time=seg['start_time'],
                 file_name=(file_info.get('name') or file_info.get('file_name') or "unknown"),
                 audio_file=(file_info.get('audio') or file_info.get('name') or file_info.get('file_name') or "unknown"),
-                speaker=seg.get('speaker') or 'Unknown',
+                speaker=matched_speaker_name,
+                speakers=sorted(call_speaker_names),
                 score=float(score)
             ))
         

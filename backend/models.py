@@ -124,6 +124,9 @@ class AppConfig(Base):
     whisper_model = Column(String, nullable=True)
     language = Column(String(10), nullable=True, default="ru")
     speaker_similarity = Column(Float, nullable=True)  # Min similarity threshold for speaker matching
+    # Minimum and maximum number of speakers expected in an audio file (used by clustering)
+    min_speakers = Column(Integer, nullable=True)
+    max_speakers = Column(Integer, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     @classmethod
@@ -165,6 +168,10 @@ if engine.url.get_backend_name() == "sqlite":
         columns = [col["name"] for col in insp.get_columns("app_config")]
         if "speaker_similarity" not in columns:
             conn.execute(text("ALTER TABLE app_config ADD COLUMN speaker_similarity FLOAT"))
+        if "min_speakers" not in columns:
+            conn.execute(text("ALTER TABLE app_config ADD COLUMN min_speakers INTEGER"))
+        if "max_speakers" not in columns:
+            conn.execute(text("ALTER TABLE app_config ADD COLUMN max_speakers INTEGER"))
 
         # ---- rudimentary migration for task_files.file_path ----
         columns_tf = [col["name"] for col in insp.get_columns("task_files")]

@@ -26,6 +26,43 @@ A high-performance web application for analyzing and searching through call tran
 - **Global Speaker Identification**: Track speakers across multiple calls
 - **Speaker Metadata**: Store and manage speaker information (names, roles, etc.)
 
+#### 🔈 Speaker Diarization & Global Clustering
+The system separates who-said-what with a two-stage approach:
+
+1. **Per-file diarization & embedding extraction**
+   - Whisper segments each call into utterances.
+   - For every segment we extract a 768-D speaker embedding with `pyannote/embedding` (or SpeechBrain fallback).
+   - Embeddings are **saved** inside each transcription JSON (`speaker_embedding`), so we never need to re-embed.
+
+2. **Global speaker management** (`backend/speaker_manager.py`)
+   - Keeps a FAISS `IndexFlatIP` of **average** embeddings per speaker (cosine similarity on L2-normalised vectors).
+   - APIs let you list, rename, delete or add embeddings to speakers.
+
+3. **Re-compute Global Speakers** (`POST /api/audio/speakers/recompute`)
+   - Loads **all** stored embeddings, initially treating **every segment as a new speaker**.
+   - **Hierarchical merging loop**:
+     ```text
+     while speakers_per_call > MAX_SPEAKERS + 1 and   # defaults: MIN=2, MAX=2
+           most_similar_pair.sim >= SPEAKER_MERGE_MIN_SIM:  # default 0.05
+         merge(most_similar_pair)
+     ```
+   - Each merge joins the two closest speakers, updates the FAISS index and logs e.g.:
+     ```
+     [Merge] spk_a <- spk_b (sim=0.22) → 14 speakers
+     ```
+   - Stops as soon as the speaker-to-call ratio is within range (1-3 by default) **or** no pair is similar enough, preventing over-merging.
+
+4. **Environment knobs**
+   | Variable | Default | Description |
+   |----------|---------|-------------|
+   | `MIN_SPEAKERS` / `MAX_SPEAKERS` | `2` / `2` | Target speakers per call (±1 delta allowed) |
+   | `SPEAKER_MERGE_MIN_SIM` | `0.05` | Lowest cosine similarity allowed when merging |
+   | `SPEAKER_SIM_STEP` | `0` | Per-file adaptive threshold step (set to `0` when using hierarchical merging) |
+   | `SPEAKER_SIM_FLOOR` / `SPEAKER_SIM_CEILING` | `0.05` / `0.25` | Bounds if you re-enable threshold-based mode |
+
+This design lets you upload new calls once, then iteratively refine speaker clusters **without re-embedding or re-transcribing audio**—the heavy work is done only once.
+
+
 ### 🔍 Search & Analytics
 - **Semantic Search**: Natural language search through transcriptions
 - **Context-Aware**: Understands meaning and context in Russian

@@ -32,6 +32,10 @@ class TranscriptionSegment:
     speaker_embedding: Optional[np.ndarray] = None
 
 class SpeechToTextProcessor:
+    # NOTE: We assume typical phone calls involve at most **two** human speakers.
+    # Conference calls are currently out-of-scope. A small delta is allowed (≤3 speakers)
+    # to tolerate very short utterances / silence or edge cases.
+
     def __init__(self, model_name: str = "medium", device: str = None):
         """
         Initialize the speech-to-text processor with Whisper model.
@@ -104,7 +108,9 @@ class SpeechToTextProcessor:
         diarize: bool = True,
         match_speakers: bool = True,
         min_speaker_similarity: float = 0.6,
-        min_segment_duration: float = 0.5
+        min_segment_duration: float = 0.5,
+        min_speakers: int = 2,
+        max_speakers: int = 2
     ) -> Tuple[List[Dict], Dict]:
         """
         Transcribe audio file and perform speaker diarization if requested.
@@ -117,6 +123,8 @@ class SpeechToTextProcessor:
             match_speakers: Whether to match speakers against the global registry
             min_speaker_similarity: Minimum similarity score (0-1) for speaker matching
             min_segment_duration: Minimum duration in seconds for a segment to be considered
+            min_speakers: Minimum number of speakers to detect
+            max_speakers: Maximum number of speakers to detect
             
         Returns:
             Tuple of (segments, metadata)
@@ -145,8 +153,27 @@ class SpeechToTextProcessor:
                 diarization,
                 audio_path,
                 match_speakers=match_speakers,
-                min_similarity=min_speaker_similarity
+                min_similarity=min_speaker_similarity,
+                min_speakers=min_speakers,
+                max_speakers=max_speakers
             )
+            
+            # Post-processing: ensure speaker count within allowed delta (<= max_speakers + 1)
+            try:
+                unique_cnt = self._count_unique_speakers(segments)
+                target_max = max_speakers + 1  # allow delta +1
+                if unique_cnt > target_max:
+                    # Tighten similarity gradually and merge clusters locally
+                    local_thr = min_speaker_similarity
+                    attempts = 0
+                    while unique_cnt > target_max and local_thr < 0.9 and attempts < 8:
+                        local_thr = round(local_thr + 0.05, 2)
+                        segments = self._recluster_locally(segments, local_thr)
+                        unique_cnt = self._count_unique_speakers(segments)
+                        attempts += 1
+                    logger.info("Local reclustering finished with %d speakers (thr %.2f attempts %d)", unique_cnt, local_thr, attempts)
+            except Exception as e:
+                logger.debug("Local reclustering error: %s", e)
         else:
             # Fallback: still compute embeddings per segment for global speaker clustering
             # Always compute embeddings if embedding model is available
@@ -167,6 +194,7 @@ class SpeechToTextProcessor:
                 for seg in segments:
                     start_sample = int(seg["start"] * sample_rate)
                     end_sample = min(int(seg["end"] * sample_rate), waveform.shape[1])
+                    
                     if end_sample <= start_sample:
                         continue
                     segment_audio = waveform[:, start_sample:end_sample]
@@ -175,7 +203,11 @@ class SpeechToTextProcessor:
                         continue
                     seg["speaker_embedding"] = embedding.tolist()
                     if match_speakers and speaker_manager is not None:
-                        speaker_id, _ = speaker_manager.add_or_identify_speaker(embedding, threshold=min_speaker_similarity)
+                        speaker_id, _ = speaker_manager.add_or_identify_speaker(
+                            embedding,
+                            threshold=min_speaker_similarity,
+                            min_speaker_count=min_speakers
+                        )
                         seg["speaker"] = speaker_id
             
         return segments, {"language": language, "model": self.model_name}
@@ -287,13 +319,15 @@ class SpeechToTextProcessor:
             return None
             
     def _align_speakers(
-        self, 
-        segments: List[Dict], 
-        diarization: Annotation,
-        audio_path: str,
-        match_speakers: bool = True,
-        min_similarity: float = 0.6
-    ) -> List[Dict]:
+         self, 
+         segments: List[Dict], 
+         diarization: Annotation,
+         audio_path: str,
+         match_speakers: bool = True,
+         min_similarity: float = 0.6,
+         min_speakers: int = 2,
+         max_speakers: int = 2
+     ) -> List[Dict]:
         """
         Align speaker diarization with transcription segments and optionally match with global speakers.
         
@@ -303,6 +337,8 @@ class SpeechToTextProcessor:
             audio_path: Path to the audio file
             match_speakers: Whether to match speakers against the global registry
             min_similarity: Minimum similarity score (0-1) for speaker matching
+            min_speakers: Minimum number of speakers to detect
+            max_speakers: Maximum number of speakers to detect
             
         Returns:
             List of segments with speaker information
@@ -352,9 +388,11 @@ class SpeechToTextProcessor:
             # Try to match with global speakers if enabled
             if speaker_manager is not None:
                 speaker_id, is_new = speaker_manager.add_or_identify_speaker(
-                    segment.speaker_embedding,
-                    threshold=min_similarity
-                )
+                     segment.speaker_embedding,
+                     threshold=min_similarity,
+                     min_speaker_count=min_speakers,
+                     max_speakers=max_speakers
+                 )
                 segment.speaker = speaker_id
                 
                 if is_new:
@@ -402,6 +440,39 @@ class SpeechToTextProcessor:
             result.append(result_seg)
         
         return result
+
+    # ------------------------------------------------------------------
+    # Local clustering helper (fast, avoids re-running full diarization)
+    # ------------------------------------------------------------------
+    def _recluster_locally(self, segments: List[Dict], threshold: float) -> List[Dict]:
+        """Merge speaker embeddings greedily until similarity ≥ threshold.
+        Returns a **new** list with updated 'speaker' labels (spk0, spk1, …).
+        """
+        clusters: List[Dict[str, Any]] = []  # each has 'centroid' (np.ndarray) & 'id'
+        for seg in segments:
+            emb = seg.get("speaker_embedding")
+            if emb is None:
+                # Keep existing speaker label if no embedding
+                continue
+            embedding = np.asarray(emb, dtype=np.float32)
+            assigned = False
+            for cl in clusters:
+                sim = float(np.dot(cl["centroid"], embedding))
+                if sim >= threshold:
+                    seg["speaker"] = cl["id"]
+                    # update centroid (running average)
+                    cl["centroid"] = (cl["centroid"] + embedding) / 2.0
+                    assigned = True
+                    break
+            if not assigned:
+                new_id = f"spk{len(clusters)}"
+                clusters.append({"id": new_id, "centroid": embedding})
+                seg["speaker"] = new_id
+        return segments
+
+    def _count_unique_speakers(self, segments: List[Dict]) -> int:
+        return len({s.get("speaker") for s in segments if s.get("speaker") is not None})
+
 
 def save_transcription(transcription: Dict, output_path: str) -> None:
     """

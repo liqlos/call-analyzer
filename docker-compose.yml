@@ -59,6 +59,14 @@ services:
       AUDIO_PROCESSING_DIR: /data/audio_processing
       SPEAKER_EMBEDDINGS_DIR: /data/speakers/embeddings
       SPEAKER_METADATA_DIR: /data/speakers/metadata
+      # Speaker similarity adaptation (legacy threshold mode)
+      SPEAKER_SIM_STEP: 0
+      SPEAKER_SIM_FLOOR: ${SPEAKER_SIM_FLOOR:-0.05}
+      SPEAKER_SIM_CEILING: ${SPEAKER_SIM_CEILING:-0.25}
+      # Hierarchical merging (similarity-only mode)
+      SPEAKER_MERGE_MIN_SIM: ${SPEAKER_MERGE_MIN_SIM:-0.11}
+      MIN_SPEAKERS: ${MIN_SPEAKERS:-0}
+      MAX_SPEAKERS: ${MAX_SPEAKERS:-9999}
       # Increase timeout for model loading
       UVICORN_TIMEOUT: 900
       # Allow model downloads on first run (cached in call_analyzer_data volume)
@@ -67,8 +75,8 @@ services:
       # Disable automatic index rebuild on startup (can override via env)
       AUTO_REBUILD_INDEX: ${AUTO_REBUILD_INDEX:-false}
     volumes:
-      - call_analyzer_data:/app/data
-      - call_analyzer_data:/data
+      - ./data:/app/data
+      - ./data:/data
     depends_on:
       redis:
         condition: service_healthy

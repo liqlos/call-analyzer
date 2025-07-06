@@ -204,13 +204,45 @@ export default function SettingsPage() {
           value={form.speaker_similarity ?? 0.6}
           onChange={(e) => handleChange('speaker_similarity', parseFloat(e.target.value))}
           disabled={!form.allow_similarity_change}
-          className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-blue-500 disabled:bg-gray-100"
+          className={`w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-blue-500 disabled:bg-gray-100 ${!form.allow_similarity_change ? 'text-gray-700' : ''}`}
         />
         {!form.allow_similarity_change && (
           <p className="text-xs text-gray-500">
             Cannot change similarity while data exists. Please clear data first.
           </p>
         )}
+      </div>
+
+      {/* Min Speakers */}
+      <div className="space-y-2">
+        <label className="block text-sm font-medium text-gray-700">
+          Minimum Speakers
+        </label>
+        <input
+          type="number"
+          min="1"
+          max="10"
+          step="1"
+          value={form.min_speakers ?? 2}
+          onChange={(e) => handleChange('min_speakers', parseInt(e.target.value, 10))}
+          className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-blue-500"
+        />
+      </div>
+
+      {/* Max Speakers */}
+      <div className="space-y-2">
+        <label className="block text-sm font-medium text-gray-700">
+          Maximum Speakers
+        </label>
+        <input
+          type="number"
+          min="1"
+          max="20"
+          step="1"
+          value={form.max_speakers ?? 2}
+          onChange={(e) => handleChange('max_speakers', parseInt(e.target.value, 10))}
+          className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-blue-500"
+        />
       </div>
 
       {/* Language */}

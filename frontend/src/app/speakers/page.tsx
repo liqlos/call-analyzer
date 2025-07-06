@@ -2,7 +2,14 @@
 
 import { useEffect, useState } from "react";
 import { PencilIcon, CheckCircleIcon, XCircleIcon } from "@heroicons/react/24/outline";
-import { Speaker, listSpeakers, updateSpeakerName, indexStatus, recomputeSpeakers } from "@/lib/api";
+import {
+  Speaker,
+  listSpeakers,
+  updateSpeakerName,
+  indexStatus,
+  startRecomputeSpeakers,
+  getSpeakerRecomputeStatus,
+} from "@/lib/api";
 
 export default function SpeakersPage() {
   const [speakers, setSpeakers] = useState<Speaker[]>([]);
@@ -33,22 +40,49 @@ export default function SpeakersPage() {
 
   const startEdit = (s: Speaker) => {
     setEditingId(s.id);
-    setEditName(s.name);
+    setEditName((typeof s.metadata?.name === "string" && s.metadata.name) || s.name || "");
   };
 
   const triggerRecompute = async () => {
     setProcessing(true);
-    setRecomputeMsg(null);
+    setError(null);
+    setRecomputeMsg("Starting speaker recompute...");
+
     try {
-      const resp = await recomputeSpeakers();
-      setRecomputeMsg(`Recomputed ${resp.speaker_count} speakers from ${resp.processed_segments} segments`);
-      const updated = await listSpeakers();
-      setSpeakers(updated);
+      await startRecomputeSpeakers();
+
+      // Poll backend status every 3 seconds
+      const pollInterval = 3000;
+      const timer = window.setInterval(async () => {
+        try {
+          const status = await getSpeakerRecomputeStatus();
+          if (status.status === "running") {
+            const pct = status.percentage ?? 0;
+            const processed = status.processed ?? 0;
+            setRecomputeMsg(`Processing ${processed} segments • ${pct.toFixed(1)}%`);
+          } else {
+            // Completed or failed
+            window.clearInterval(timer);
+            setProcessing(false);
+            if (status.status === "completed") {
+              setRecomputeMsg("Speaker recompute completed");
+              const updated = await listSpeakers();
+              setSpeakers(updated);
+            } else if (status.status === "failed") {
+              setError(status.error ?? "Speaker recompute failed");
+            }
+          }
+        } catch (e) {
+          console.error(e);
+          window.clearInterval(timer);
+          setProcessing(false);
+          setError("Polling failed");
+        }
+      }, pollInterval);
     } catch (err) {
       console.error(err);
-      setError("Recompute failed");
-    } finally {
       setProcessing(false);
+      setError("Failed to start speaker recompute");
     }
   };
 
@@ -60,8 +94,9 @@ export default function SpeakersPage() {
   const saveEdit = async (id: string) => {
     if (!editName.trim()) return;
     try {
-      const updated = await updateSpeakerName(id, editName.trim());
-      setSpeakers((prev) => prev.map((sp) => (sp.id === id ? updated : sp)));
+      await updateSpeakerName(id, editName.trim());
+      const fresh = await listSpeakers();
+      setSpeakers(fresh);
       cancelEdit();
     } catch (err) {
       console.error(err);
@@ -126,7 +161,7 @@ export default function SpeakersPage() {
                           autoFocus
                         />
                       ) : (
-                        s.name || "Unnamed"
+                        (typeof s.metadata?.name === "string" && s.metadata.name) || s.name || "Unnamed"
                       )}
                     </td>
                     <td className="px-4 py-2 whitespace-nowrap text-xs text-gray-500 truncate max-w-xs">

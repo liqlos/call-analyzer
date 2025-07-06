@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { MagnifyingGlassIcon, PlayIcon, PauseIcon } from '@heroicons/react/24/solid';
+import { listSpeakers, type Speaker } from '@/lib/api';
 import { useAudio } from '@/contexts/AudioContext';
 import { toast } from 'react-hot-toast';
 import { search, getAudioUrl } from '@/lib/api';
@@ -9,7 +10,8 @@ import { search, getAudioUrl } from '@/lib/api';
 interface SearchResult {
   text: string;
   start_time: number;
-  speaker: string;
+  speaker: string; // speaker for matched segment
+  speakers: string[]; // all speakers in the call
   file_name: string; // transcription json (legacy)
   audio_file: string;
   score: number;
@@ -17,6 +19,18 @@ interface SearchResult {
 
 export default function SearchPage() {
   const [query, setQuery] = useState('');
+  const [speakers, setSpeakers] = useState<Speaker[]>([]);
+  const [selectedSpeaker, setSelectedSpeaker] = useState<string>('');
+
+  // Helper to get display label for a speaker ID (prefers renamed metadata)
+  const getSpeakerLabel = (idOrLabel: string): string => {
+    const found = speakers.find((s: Speaker) => s.id === idOrLabel);
+    if (found) {
+      return (typeof found.metadata?.name === 'string' && found.metadata.name) || found.name || 'Unnamed';
+    }
+    // fallback – it might already be a literal label
+    return idOrLabel;
+  };
   const [isLoading, setIsLoading] = useState(false);
   const [results, setResults] = useState<SearchResult[]>([]);
   const { isPlaying, play, pause, currentTrack } = useAudio();
@@ -32,9 +46,18 @@ export default function SearchPage() {
 
     setIsLoading(true);
     try {
+      // Always refresh speaker list before performing a search to capture recent renames
+      try {
+        const latestSpeakers = await listSpeakers();
+        setSpeakers(latestSpeakers);
+      } catch (err) {
+        console.error('Failed to refresh speakers list', err);
+      }
+
       const searchResponse = await search({ 
         q: searchQuery,
-        limit: 50 // Add a reasonable default limit
+        limit: 50,
+        speaker: selectedSpeaker || undefined,
       });
       
       if (!searchResponse.success) {
@@ -50,7 +73,26 @@ export default function SearchPage() {
     } finally {
       setIsLoading(false);
     }
+  }, [selectedSpeaker]);
+
+  // Load speaker list on mount
+  useEffect(() => {
+    (async () => {
+      try {
+        const list = await listSpeakers();
+        setSpeakers(list);
+      } catch (err) {
+        console.error('Failed to fetch speakers', err);
+      }
+    })();
   }, []);
+
+  // Trigger new search when speaker selection changes
+  useEffect(() => {
+    if (query.trim()) {
+      performSearch(query);
+    }
+  }, [selectedSpeaker]);
 
   // Debounced search
   const debouncedSearch = useCallback((searchQuery: string) => {
@@ -122,6 +164,19 @@ export default function SearchPage() {
           <h1 className="text-3xl font-bold text-gray-900 mb-8">Search Audio Transcriptions</h1>
           
           <form onSubmit={handleSearch} className="mb-8">
+            <div className="mb-4 flex gap-4 items-center">
+              <label htmlFor="speaker" className="text-sm font-medium text-gray-700">Speaker:</label>
+              <select
+                id="speaker"
+                value={selectedSpeaker}
+                onChange={(e) => setSelectedSpeaker(e.target.value)}
+                className="block w-60 py-2 px-3 border border-gray-300 bg-white rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
+                <option value="">All speakers</option>
+                {speakers.map((sp) => (
+                  <option key={sp.id} value={sp.id}>{(typeof sp.metadata?.name === 'string' && sp.metadata.name) || sp.name || 'Unnamed'}</option>
+                ))}
+              </select>
+            </div>
             <div className="relative rounded-md shadow-sm">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                 <MagnifyingGlassIcon className="h-5 w-5 text-gray-400" aria-hidden="true" />
@@ -176,7 +231,7 @@ export default function SearchPage() {
                           <div className="flex justify-between items-start">
                             <div className="flex-1">
                               <div className="flex items-center text-sm text-gray-500 mb-1">
-                                <span className="font-medium text-blue-600">{result.speaker}</span>
+                                <span className="font-medium text-blue-600">{result.speakers.map(getSpeakerLabel).join(', ')}</span>
                                 <span className="mx-2">•</span>
                                 <span className="truncate max-w-xs">{(result.audio_file?.split('/')?.pop() || result.audio_file || result.file_name)}</span>
                                 <span className="mx-2">•</span>

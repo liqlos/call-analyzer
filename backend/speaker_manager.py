@@ -70,6 +70,8 @@ class SpeakerManager:
         self.embeddings: Dict[str, np.ndarray] = {}  # speaker_id -> average embedding
         self.embedding_matrix: Optional[np.ndarray] = None
         self.speaker_ids: List[str] = []
+        # Mapping from deprecated/merged speaker IDs to their canonical target IDs
+        self.aliases: Dict[str, str] = {}  # source_id -> target_id
         
         # Create data directory if it doesn't exist
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -86,6 +88,9 @@ class SpeakerManager:
         try:
             with open(self.speakers_file, 'r', encoding='utf-8') as f:
                 data = json.load(f)
+
+            # Load alias mapping first (for canonicalization later)
+            self.aliases = data.get('aliases', {})
             
             for speaker_data in data.get('speakers', []):
                 speaker = Speaker(
@@ -117,7 +122,8 @@ class SpeakerManager:
             data = {
                 'version': '1.0',
                 'updated_at': time.time(),
-                'speakers': [speaker.to_dict() for speaker in self.speakers.values()]
+                'speakers': [speaker.to_dict() for speaker in self.speakers.values()],
+                'aliases': self.aliases
             }
             
             # Create a backup if the file exists
@@ -133,6 +139,59 @@ class SpeakerManager:
             logger.error(f"Error saving speakers: {e}", exc_info=True)
             raise
     
+    def find_most_similar_pair(self, min_similarity: float = 0.0) -> Optional[Tuple[str, str, float]]:
+        """Find the pair of speakers with the highest cosine similarity above `min_similarity`."""
+        if self.embedding_matrix is None or len(self.embedding_matrix) < 2:
+            return None
+        # Cosine similarity since embeddings are normalized
+        sims = self.embedding_matrix @ self.embedding_matrix.T  # (N,N)
+        np.fill_diagonal(sims, -1.0)  # ignore self-similarity
+        idx_flat = np.argmax(sims)
+        i, j = divmod(idx_flat, sims.shape[1])
+        best_sim = sims[i, j]
+        if best_sim < min_similarity:
+            return None
+        id_i = self.speaker_ids[i]
+        id_j = self.speaker_ids[j]
+        return id_i, id_j, float(best_sim)
+
+    def canonicalize(self, speaker_id: str) -> str:
+        """Return the canonical (non-alias) speaker ID for a given ID."""
+        # Resolve chains of aliases just in case there were multi-step merges
+        visited = set()
+        while speaker_id in self.aliases and speaker_id not in visited:
+            visited.add(speaker_id)
+            speaker_id = self.aliases[speaker_id]
+        return speaker_id
+
+    def merge_speakers(self, target_id: str, source_id: str) -> bool:
+        """Merge embeddings and metadata of source speaker into target and delete source.
+
+        Args:
+            target_id: Speaker ID to merge into (kept).
+            source_id: Speaker ID to merge from (deleted).
+        Returns:
+            True if merge succeeded, False otherwise.
+        """
+        if target_id == source_id:
+            return False
+        if target_id not in self.speakers or source_id not in self.speakers:
+            return False
+        # Transfer embeddings
+        self.speakers[target_id].embeddings.extend(self.speakers[source_id].embeddings)
+        # Update average embedding for target
+        self.embeddings[target_id] = self.speakers[target_id].get_average_embedding()
+        # Record alias *before* removing source so we can still resolve it
+        self.aliases[source_id] = target_id
+        # Remove source speaker
+        del self.speakers[source_id]
+        if source_id in self.embeddings:
+            del self.embeddings[source_id]
+        # Rebuild matrices / index
+        self._update_embedding_matrix()
+        self._save_speakers()
+        return True
+
     def _update_embedding_matrix(self) -> None:
         """Update the embedding matrix and FAISS index for fast similarity search."""
         if not self.embeddings:
@@ -237,6 +296,20 @@ class SpeakerManager:
         
         return False
     
+    def rename_speaker(self, speaker_id: str, new_name: str) -> bool:
+        """Rename a speaker and persist changes."""
+        if speaker_id not in self.speakers:
+            return False
+        spk = self.speakers[speaker_id]
+        spk.name = new_name
+        # Keep metadata 'name' in sync (optional user-facing label)
+        if spk.metadata is None:
+            spk.metadata = {}
+        spk.metadata["name"] = new_name
+        spk.updated_at = time.time()
+        self._save_speakers()
+        return True
+
     def list_speakers(self) -> List[Dict]:
         """
         List all speakers.
@@ -327,7 +400,7 @@ class SpeakerManager:
             if indices[0][i] == -1:  # No more results
                 break
                 
-            score = 1.0 - distances[0][i]  # Convert L2 distance to similarity
+            score = float(distances[0][i])  # Inner product on normalized vectors equals cosine similarity
             if score >= min_similarity and indices[0][i] < len(self.speaker_ids):
                 speaker_id = self.speaker_ids[indices[0][i]]
                 results.append((speaker_id, float(score)))
@@ -361,7 +434,7 @@ class SpeakerManager:
         if indices[0][0] == -1:  # No match found
             return None, 0.0
             
-        best_score = 1.0 - distances[0][0]  # Convert L2 distance to similarity
+        best_score = float(distances[0][0])  # Inner product equals cosine similarity
         best_idx = indices[0][0]
         
         if best_score >= threshold and best_idx < len(self.speaker_ids):
@@ -370,7 +443,8 @@ class SpeakerManager:
         return None, 0.0
         
     def add_or_identify_speaker(self, embedding: np.ndarray, threshold: float = 0.8, 
-                              min_speaker_count: int = 2) -> Tuple[str, bool]:
+                               min_speaker_count: int = 2,
+                               max_speakers: int = 20) -> Tuple[str, bool]:
         """
         Either identify an existing speaker or create a new one based on the embedding.
         
@@ -382,6 +456,10 @@ class SpeakerManager:
         Returns:
             Tuple of (speaker_id, is_new_speaker)
         """
+        # Respect maximum speakers limit (soft): if reached, always attempt to match existing before creating new
+        if max_speakers is not None and len(self.speakers) >= max_speakers:
+            threshold = min(threshold, 0.9)  # be stricter when near cap
+
         # Try to find a matching speaker
         speaker_id, score = self.identify_speaker(embedding, threshold)
         

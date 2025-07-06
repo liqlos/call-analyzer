@@ -369,6 +369,16 @@ class TaskManager:
         self.match_speakers = bool(os.getenv("MATCH_SPEAKERS", "true").lower() == "true")
         self.min_speaker_similarity = float(os.getenv("MIN_SPEAKER_SIMILARITY", "0.6"))
         self.min_segment_duration = float(os.getenv("MIN_SEGMENT_DURATION", "0.5"))
+        # Speaker count hints
+        self.min_speakers = int(os.getenv("MIN_SPEAKERS", "2"))
+        self.max_speakers = int(os.getenv("MAX_SPEAKERS", "2"))
+        # Adaptive similarity EMA parameters
+        self.speaker_ema = float(os.getenv("SPEAKER_EMA_INIT", "2.0"))
+        self.ema_alpha = float(os.getenv("SPEAKER_EMA_ALPHA", "0.1"))
+        # Similarity adaptation parameters (configurable via env)
+        self.sim_step = float(os.getenv("SPEAKER_SIM_STEP", "0.05"))
+        self.sim_floor = float(os.getenv("SPEAKER_SIM_FLOOR", "0.35"))
+        self.sim_ceiling = float(os.getenv("SPEAKER_SIM_CEILING", "0.9"))
         
         # Initialize database
         # Use same persistent database as models.py
@@ -384,7 +394,7 @@ class TaskManager:
         # Initialize speaker manager if needed
         if self.diarization_enabled and self.match_speakers:
             from speaker_manager import init_speaker_manager
-            speaker_data_dir = os.getenv("SPEAKER_DATA_DIR", "./speaker_data")
+            speaker_data_dir = os.getenv("SPEAKER_DATA_DIR", "/app/data/speakers")
             os.makedirs(speaker_data_dir, exist_ok=True)
             init_speaker_manager(speaker_data_dir)
     
@@ -422,6 +432,53 @@ class TaskManager:
             return
         logger.info("Updating min speaker similarity from %.2f to %.2f", self.min_speaker_similarity, new_val)
         self.min_speaker_similarity = new_val
+
+    def _adapt_similarity(self, speaker_count: int):
+        """Update EMA of speaker count and adjust similarity accordingly."""
+        try:
+            self.speaker_ema = self.ema_alpha * speaker_count + (1 - self.ema_alpha) * self.speaker_ema
+            max_allowed = self.max_speakers + 1  # 3 if max=2
+            min_allowed = max(1, self.min_speakers - 1)
+            changed = False
+            # If we detect *too many* speakers, similarity threshold is too strict – lower it to merge clusters.
+            if self.speaker_ema > max_allowed and self.min_speaker_similarity > self.sim_floor:
+                self.min_speaker_similarity = round(max(self.min_speaker_similarity - self.sim_step, self.sim_floor), 2)
+                changed = True
+            # If we detect *too few* speakers, threshold is too lax – raise it.
+            elif self.speaker_ema < min_allowed and self.min_speaker_similarity < self.sim_ceiling:
+                self.min_speaker_similarity = round(min(self.min_speaker_similarity + self.sim_step, self.sim_ceiling), 2)
+                changed = True
+            if changed:
+                logger.info("Adaptive similarity adjusted to %.2f (EMA %.2f)", self.min_speaker_similarity, self.speaker_ema)
+                # Persist to DB
+                try:
+                    db = self.SessionLocal()
+                    from models import AppConfig
+                    cfg = AppConfig.get_config(db)
+                    if cfg:
+                        cfg.speaker_similarity = self.min_speaker_similarity
+                        db.commit()
+                except Exception as e:
+                    logger.warning("Failed to persist adaptive similarity: %s", e)
+                finally:
+                    try:
+                        db.close()
+                    except Exception:
+                        pass
+        except Exception as e:
+            logger.warning("Adaptive similarity update failed: %s", e)
+
+    def update_speaker_counts(self, min_speakers: int = None, max_speakers: int = None):
+        """Hot-update expected speaker count bounds."""
+        changed = False
+        if min_speakers is not None and min_speakers != self.min_speakers:
+            self.min_speakers = int(min_speakers)
+            changed = True
+        if max_speakers is not None and max_speakers != self.max_speakers:
+            self.max_speakers = int(max_speakers)
+            changed = True
+        if changed:
+            logger.info("Updated speaker count bounds: min=%d max=%d", self.min_speakers, self.max_speakers)
 
     def create_task(self, language: str = "ru") -> str:
         """
@@ -681,9 +738,18 @@ class TaskManager:
                             diarize=self.diarization_enabled,
                             match_speakers=self.match_speakers,
                             min_speaker_similarity=self.min_speaker_similarity,
+                            min_speakers=self.min_speakers,
+                            max_speakers=self.max_speakers,
                             min_segment_duration=self.min_segment_duration
                         )
                         
+                        # Adaptive similarity update based on speakers in this transcription
+                        try:
+                            unique_speakers = len({seg.get("speaker") for seg in segments if seg.get("speaker") is not None})
+                            self._adapt_similarity(unique_speakers)
+                        except Exception as e:
+                            logger.debug("Adaptive similarity update failed: %s", e)
+
                         # Prepare output
                         output_path = file_output_dir / "transcription.json"
                         result = {

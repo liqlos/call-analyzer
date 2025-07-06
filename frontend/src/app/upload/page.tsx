@@ -6,7 +6,7 @@ import { useDropzone } from 'react-dropzone';
 import { ArrowUpTrayIcon, ArrowPathIcon, CheckCircleIcon, XCircleIcon, ClockIcon } from '@heroicons/react/24/outline';
 import { toast } from 'react-hot-toast';
 import Link from 'next/link';
-import { uploadFiles, rebuildIndex, getTaskStatus, getRebuildStatus, cleanData, resumeTasks, listTasks, Task } from '@/lib/api';
+import { uploadFiles, rebuildIndex, getTaskStatus, getRebuildStatus, cleanData, listTasks, Task } from '@/lib/api';
 
 const STORAGE_KEY = 'call_analyzer_upload_state';
 
@@ -46,7 +46,7 @@ export default function UploadPage() {
   const saved = loadState();
   const [files, setFiles] = useState<UploadedFile[]>(() => saved?.files ?? []);
   const [isRebuilding, setIsRebuilding] = useState(false);
-  const [isResuming, setIsResuming] = useState(false);
+
   const [isCleaning, setIsCleaning] = useState(false);
   // Task list paging state
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -133,38 +133,6 @@ export default function UploadPage() {
     if (['mp3', 'wav', 'm4a'].includes(ext || '')) return 'audio';
     return 'unknown';
   }
-
-  const handleResume = async () => {
-    setTasks([]);
-    setTaskOffset(0);
-    setHasMoreTasks(true);
-    setIsResuming(true);
-    try {
-      const res = await resumeTasks();
-      toast.success(`Resumed ${res.resumed} tasks`);
-      await loadMoreTasks();
-      // Optionally re-fetch statuses
-    } catch (e) {
-      console.error('Resume error', e);
-      toast.error(e instanceof Error ? e.message : 'Failed to resume tasks');
-    } finally {
-      setIsResuming(false);
-    }
-  };
-
-  // When polling individual task, handle 404 by resetting to newest
-  const fetchTaskStatusSafe = useCallback(async (id: string) => {
-    try {
-      return await getTaskStatus(id);
-    } catch (e: any) {
-      if (e?.message?.includes('404')) {
-        // fallback: reload task list and pick newest
-        await loadMoreTasks();
-        return null;
-      }
-      throw e;
-    }
-  }, [loadMoreTasks]);
 
   const handleUpload = async () => {
     const filesToUpload = files.filter(f => f.status === 'pending');
@@ -254,7 +222,7 @@ export default function UploadPage() {
   useEffect(()=>{
     if(!taskId) return;
     const interval = setInterval(async ()=>{
-      const status = await fetchTaskStatusSafe(taskId);
+      const status = await getTaskStatus(taskId);
       console.log('polled task status', status);
       if(!status){
         // Task not found (e.g. deleted on backend). Stop polling and clear persisted task id.
@@ -502,31 +470,15 @@ export default function UploadPage() {
                 <div className="flex space-x-4">
                  <button
                    onClick={handleUpload}
-                  disabled={!files.some(f => f.status === 'pending')}
-                  className={`inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white ${
-                    files.some(f => f.status === 'pending')
-                      ? 'bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500'
-                      : 'bg-gray-400 cursor-not-allowed'
-                  }`}
-                >
-                  Upload All
+                   disabled={!files.some(f => f.status === 'pending')}
+                   className={`inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white ${
+                     files.some(f => f.status === 'pending')
+                       ? 'bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500'
+                       : 'bg-gray-400 cursor-not-allowed'
+                   }`}
+                 >
+                   Upload All
                  </button>
-                 <button
-                    onClick={handleResume}
-                    disabled={isResuming}
-                    className={`inline-flex items-center px-3 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white ${
-                      isResuming ? 'bg-green-400 cursor-not-allowed' : 'bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500'
-                    }`}
-                  >
-                    {isResuming ? (
-                      <>
-                        <ArrowPathIcon className="animate-spin -ml-1 mr-2 h-4 w-4" />
-                        Resuming...
-                      </>
-                    ) : (
-                      'Resume Tasks'
-                    )}
-                  </button>
                  <div ref={sentinelRef} />
                  <button
                    onClick={handleClearCompleted}

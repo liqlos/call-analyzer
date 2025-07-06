@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, UploadFile, File, Query, Depends, status
+from fastapi import APIRouter, HTTPException, UploadFile, File, Query, Depends, status, BackgroundTasks
 from fastapi.responses import JSONResponse
 import logging
 import os
@@ -18,6 +18,22 @@ from tasks import AudioProcessingTask, TaskStatus
 from task_manager import get_task_manager
 from speaker_manager import get_speaker_manager
 from pydantic import BaseModel
+
+# ------------------------------
+# Background progress tracking
+# ------------------------------
+import threading
+
+speaker_recompute_progress = {
+    "status": "idle",  # idle | running | completed | failed
+    "processed": 0,
+    "total": 0,
+    "percentage": 0.0,
+    "current_file": "",
+    "start_time": None,
+    "error": None,
+}
+progress_lock = threading.Lock()
 
 # Initialize router and logger
 router = APIRouter(prefix="/api/audio", tags=["audio"])
@@ -504,62 +520,160 @@ async def list_speakers():
         logger.error(f"Error listing speakers: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.post("/speakers/recompute")
-async def recompute_global_speakers():
-    """
-    Recompute (cluster) global speakers from all stored transcriptions.
-
-    Returns a summary with number of speakers and processed segments.
-    """
+def _recompute_speakers_task(json_files: List[str]):
+    """Long-running clustering task running in background thread."""
+    from time import time as _time
+    start_t = _time()
+    processed_segments = 0
     try:
         speaker_manager = get_speaker_manager()
-
         # Reset existing speakers/embeddings
         speaker_manager.speakers = {}
         speaker_manager.embeddings = {}
         speaker_manager._update_embedding_matrix()
 
-        processed_segments = 0
+        # Pre-count total segments for progress
+        total_segments = 0
+        for jp in json_files:
+            try:
+                with open(jp, "r", encoding="utf-8") as f:
+                    transcription = json.load(f)
+                total_segments += len(transcription.get("segments", []))
+            except Exception:
+                pass
 
-        # Determine similarity threshold – prefer the running TaskManager's value
+        with progress_lock:
+            speaker_recompute_progress.update({
+                "status": "running",
+                "processed": 0,
+                "total": total_segments,
+                "percentage": 0.0,
+                "start_time": start_t,
+                "error": None,
+            })
+
+        # Retrieve clustering parameters
         try:
             tm = get_task_manager()
-            similarity_threshold = tm.min_speaker_similarity
+            min_spk = tm.min_speakers
+            max_spk = tm.max_speakers
         except Exception:
-            similarity_threshold = float(os.getenv("MIN_SPEAKER_SIMILARITY", "0.6"))
+            min_spk = int(os.getenv("MIN_SPEAKERS", "2"))
+            max_spk = int(os.getenv("MAX_SPEAKERS", "2"))
 
-        # Determine possible transcription directories (absolute and relative)
-        search_dirs = [Path("/app/data/audio_processing"), Path("data/audio_processing")]
-        json_files = []
-        for d in search_dirs:
-            if d.exists():
-                json_files.extend(glob.glob(str(d / "**/*.json"), recursive=True))
-
-        if not json_files:
-            logger.warning("No transcription JSON files found in expected directories")
-
-        for json_path in json_files:
+        for idx, json_path in enumerate(json_files):
             try:
                 with open(json_path, "r", encoding="utf-8") as f:
                     transcription = json.load(f)
-
                 for seg in transcription.get("segments", []):
                     emb = seg.get("speaker_embedding")
+                    raw_spk_id = seg.get("speaker")
                     if emb:
                         embedding = np.array(emb, dtype=np.float32)
                         processed_segments += 1
-                        # Add or match speaker
-                        speaker_manager.add_or_identify_speaker(embedding, threshold=similarity_threshold)
+                        new_spk_id, _ = speaker_manager.add_or_identify_speaker(
+                            embedding,
+                            threshold=1.1,
+                            min_speaker_count=min_spk,
+                            max_speakers=max_spk,
+                        )
+                        if raw_spk_id and raw_spk_id != new_spk_id:
+                            speaker_manager.aliases[raw_spk_id] = new_spk_id
+                    # Update progress occasionally
+                    if processed_segments % 100 == 0:
+                        with progress_lock:
+                            speaker_recompute_progress["processed"] = processed_segments
+                            speaker_recompute_progress["percentage"] = (processed_segments / speaker_recompute_progress["total"] * 100) if speaker_recompute_progress["total"] else 0
+                            speaker_recompute_progress["current_file"] = json_path
             except Exception as e:
                 logger.warning(f"Failed processing {json_path}: {e}")
 
-        return {
-            "status": "success",
-            "speaker_count": len(speaker_manager.speakers),
-            "processed_segments": processed_segments,
-        }
+        # Merge similar speakers (same as before, simplified)
+        merge_min_sim = float(os.getenv("SPEAKER_MERGE_MIN_SIM", "0.05"))
+        while True:
+            pair = speaker_manager.find_most_similar_pair(min_similarity=merge_min_sim)
+            if pair is None:
+                break
+            a, b, _ = pair
+            if not speaker_manager.merge_speakers(a, b):
+                break
+
+        speaker_manager._save_speakers()
+
+        with progress_lock:
+            speaker_recompute_progress.update({
+                "status": "completed",
+                "processed": processed_segments,
+                "percentage": 100.0,
+                "current_file": "",
+            })
     except Exception as e:
-        logger.error(f"Error during speaker recompute: {e}", exc_info=True)
+        logger.error(f"Error in background speaker recompute: {e}", exc_info=True)
+        with progress_lock:
+            speaker_recompute_progress.update({
+                "status": "failed",
+                "error": str(e),
+            })
+
+@router.post("/speakers/recompute")
+async def recompute_global_speakers(background_tasks: BackgroundTasks):
+    """
+    Recompute (cluster) global speakers from all stored transcriptions.
+
+    Returns a summary with number of speakers and processed segments.
+    """
+    # If already running, return current status
+    with progress_lock:
+        if speaker_recompute_progress["status"] == "running":
+            return {"status": "running"}
+
+    # Gather list of transcription JSON files (reuse existing logic)
+    search_dirs = [Path("/app/data/audio_processing"), Path("data/audio_processing")]
+    json_files: List[str] = []
+    for d in search_dirs:
+        if d.exists():
+            json_files.extend(glob.glob(str(d / "**/*.json"), recursive=True))
+
+    # Schedule background task
+    background_tasks.add_task(_recompute_speakers_task, json_files)
+
+    return {"status": "started"}
+
+# Progress polling endpoint
+@router.get("/speakers/recompute/status")
+async def get_recompute_status():
+    """Return current progress of background speaker recompute task."""
+    with progress_lock:
+        return speaker_recompute_progress.copy()
+
+
+@router.put("/speakers/{speaker_id}")
+async def update_speaker_name(speaker_id: str, payload: Dict[str, str]):
+    """Update/Rename a speaker via JSON body {"name": "John"}."""
+    new_name = payload.get("name") if isinstance(payload, dict) else None
+    if not new_name:
+        raise HTTPException(status_code=400, detail="'name' field required")
+    spm = get_speaker_manager()
+    canonical_id = spm.canonicalize(speaker_id)
+    success = spm.rename_speaker(canonical_id, new_name)
+    if not success:
+        raise HTTPException(status_code=404, detail="Speaker not found")
+    return {"speaker": spm.speakers[canonical_id].to_dict()}
+
+
+@router.post("/speakers/{speaker_id}/rename")
+async def rename_speaker(speaker_id: str, new_name: str):
+    """Rename a speaker (assign human-friendly label)."""
+    try:
+        spm = get_speaker_manager()
+        success = spm.rename_speaker(speaker_id, new_name)
+        if not success:
+            raise HTTPException(status_code=404, detail="Speaker not found")
+        return {"status": "success", "speaker_id": speaker_id, "new_name": new_name}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error renaming speaker: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 
