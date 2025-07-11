@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 # Import from the emotion analyzer module
-from emotion_analyzer import get_emotion_analyzer, EmotionResult
+from emotion_analyzer import get_emotion_analyzer, init_emotion_analyzer, EmotionResult
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -160,6 +160,15 @@ def reanalyze_all_transcriptions() -> Tuple[int, int]:
     Returns:
         Tuple of (processed_count, success_count)
     """
+    # Initialize the emotion analyzer first
+    try:
+        # Initialize with default settings (will use appropriate model based on config)
+        init_emotion_analyzer()
+        logger.info("Emotion analyzer initialized successfully")
+    except Exception as e:
+        logger.error(f"Failed to initialize emotion analyzer: {e}")
+        return 0, 0
+        
     # Find all transcription files
     data_dir = Path(os.environ.get("DATA_DIR", "/app/data"))
     transcription_dir = data_dir / "audio_processing"

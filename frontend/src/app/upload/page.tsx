@@ -284,7 +284,7 @@ export default function UploadPage() {
   const checkRebuildStatus = useCallback(async () => {
     const status = await getRebuildStatus();
     if (!status) return { status: 'error' as const, progress: 0 };
-    if (status.status === 'running' || status.status === 'queued') {
+    if (status.status === 'running' || status.status === 'queued' || status.status?.toString().toLowerCase().includes('running')) {
       const total = status.total_segments || 0;
       const processed = status.processed_segments || 0;
       return {

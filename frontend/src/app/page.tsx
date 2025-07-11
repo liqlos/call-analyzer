@@ -6,6 +6,7 @@ import { listSpeakers, type Speaker } from '@/lib/api';
 import { useAudio } from '@/contexts/AudioContext';
 import { toast } from 'react-hot-toast';
 import { search, getAudioUrl, getSettings } from '@/lib/api';
+import WordCloud from '@/components/WordCloud';
 
 interface SearchResult {
   text: string;
@@ -306,8 +307,9 @@ export default function SearchPage() {
                 </div>
               </div>
               
-              <div className="grid gap-6">
-                {results.map((result, index) => {
+              <div className="flex flex-col lg:flex-row gap-6">
+                <div className="lg:w-2/3 space-y-6">
+                  {results.map((result, index) => {
                   const isCurrent = currentlyPlayingIndex === index && isPlaying;
                   return (
                     <div 
@@ -410,6 +412,10 @@ export default function SearchPage() {
                     </div>
                   );
                 })}
+                </div>
+                <div className="lg:w-1/3 sticky top-4 self-start h-[calc(100vh-240px)]">
+                  <WordCloud searchResults={results} minWordLength={4} maxWords={30} />
+                </div>
               </div>
             </div>
           ) : query ? (
