@@ -1258,7 +1258,7 @@ INDEX_DIR = DATA_DIR / "index"
 
 @app.post("/api/clean-data", tags=["admin"])
 async def clean_data():
-    """Delete all uploaded audio, transcriptions, and index files.
+    """Delete all uploaded audio, transcriptions, index files, and speaker data.
     Fails if any task (transcription or embedding) is running."""
     with progress_lock:
         if embedding_progress.get("is_processing"):
@@ -1272,6 +1272,29 @@ async def clean_data():
             shutil.rmtree(p, ignore_errors=True)
             deleted_any = True
             p.mkdir(parents=True, exist_ok=True)
+    
+    # Clear speakers data
+    try:
+        from speaker_manager import get_speaker_manager
+        # Delete speakers.json file if it exists
+        speakers_file = DATA_DIR / "speakers.json"
+        if speakers_file.exists():
+            speakers_file.unlink()
+            deleted_any = True
+            logger.info("Deleted speakers.json file during clean_data")
+        
+        # Reset the speaker manager if it's initialized
+        speaker_manager = get_speaker_manager()
+        if speaker_manager:
+            speaker_manager.speakers = {}
+            speaker_manager.embeddings = {}
+            speaker_manager.embedding_matrix = None
+            speaker_manager.speaker_ids = []
+            speaker_manager.aliases = {}
+            speaker_manager._save_speakers()  # Save empty speakers data
+            logger.info("Reset speaker manager during clean_data")
+    except Exception as e:
+        logger.error("Failed to clear speakers data during clean_data: %s", e)
 
     # Remove database records of processed files so model change can be allowed
     try:

@@ -403,6 +403,9 @@ export default function UploadPage() {
         setFiles([]);
         setTaskId(null);
         setRebuildStatus({ status: 'idle', message: '', processedSegments: 0 });
+        
+        // Clear upload history from localStorage
+        localStorage.removeItem(STORAGE_KEY);
         toast.success('All data cleaned successfully');
       } catch (error) {
         const msg = error instanceof Error ? error.message : 'Failed to clean data';

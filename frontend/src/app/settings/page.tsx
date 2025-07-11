@@ -161,6 +161,13 @@ export default function SettingsPage() {
     try {
       const res = await cleanData();
       if (res.success) {
+        // Clear upload history from localStorage
+        localStorage.removeItem('call_analyzer_upload_state');
+        
+        // Dispatch event to notify other components/pages
+        const cleanDataEvent = new CustomEvent('call_analyzer_data_cleaned');
+        window.dispatchEvent(cleanDataEvent);
+        
         toast.success('All data cleared');
         // refetch settings to re-enable model change
         const fresh = await getSettings();
