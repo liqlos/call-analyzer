@@ -50,6 +50,12 @@ class SettingsIn(BaseModel):
         le=9999,
         description="Maximum expected number of speakers in an audio file",
     )
+    speaker_merge_min_sim: Optional[float] = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        description="Minimum cosine similarity (0-1) for merging similar speakers during clustering",
+    )
     emotion_analysis_enabled: Optional[bool] = Field(
         None,
         description="Enable emotion analysis for audio transcription",
@@ -92,6 +98,7 @@ def _get_default_settings() -> dict:
         "speaker_similarity": float(os.getenv("MIN_SPEAKER_SIMILARITY", "0.6")),
         "min_speakers": int(os.getenv("MIN_SPEAKERS", "2")),
         "max_speakers": int(os.getenv("MAX_SPEAKERS", "2")),
+        "speaker_merge_min_sim": float(os.getenv("SPEAKER_MERGE_MIN_SIM", "0.05")),
         "emotion_analysis_enabled": True,
     }
 
@@ -111,6 +118,7 @@ def get_settings(db: Session = Depends(get_db)):
         min_speakers=cfg.min_speakers if cfg.min_speakers is not None else defaults["min_speakers"],
         max_speakers=cfg.max_speakers if cfg.max_speakers is not None else defaults["max_speakers"],
         emotion_analysis_enabled=cfg.emotion_analysis_enabled if cfg.emotion_analysis_enabled is not None else defaults["emotion_analysis_enabled"],
+        speaker_merge_min_sim=cfg.speaker_merge_min_sim if cfg.speaker_merge_min_sim is not None else defaults["speaker_merge_min_sim"],
         allow_model_change=allow_change,
         allow_similarity_change=allow_change,
     )
@@ -139,6 +147,7 @@ def update_settings(new_cfg: SettingsIn, db: Session = Depends(get_db)):
         min_speakers=new_cfg.min_speakers,
         max_speakers=new_cfg.max_speakers,
         emotion_analysis_enabled=new_cfg.emotion_analysis_enabled,
+        speaker_merge_min_sim=new_cfg.speaker_merge_min_sim,
     )
 
     # Update environment variables so other components can pick up changes right away
@@ -154,6 +163,8 @@ def update_settings(new_cfg: SettingsIn, db: Session = Depends(get_db)):
         os.environ["MIN_SPEAKERS"] = str(cfg.min_speakers)
     if cfg.max_speakers is not None:
         os.environ["MAX_SPEAKERS"] = str(cfg.max_speakers)
+    if cfg.speaker_merge_min_sim is not None:
+        os.environ["SPEAKER_MERGE_MIN_SIM"] = str(cfg.speaker_merge_min_sim)
 
     # Hot-reload task manager with new Whisper model (if running)
     if cfg.whisper_model:

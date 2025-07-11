@@ -3,7 +3,7 @@
 
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { ArrowUpTrayIcon, ArrowPathIcon, CheckCircleIcon, XCircleIcon, ClockIcon } from '@heroicons/react/24/outline';
+import { ArrowUpTrayIcon, ArrowPathIcon, CheckCircleIcon, XCircleIcon, ClockIcon, InformationCircleIcon } from '@heroicons/react/24/outline';
 import { toast } from 'react-hot-toast';
 import Link from 'next/link';
 import { uploadFiles, rebuildIndex, getTaskStatus, getRebuildStatus, cleanData, listTasks, Task } from '@/lib/api';
@@ -43,17 +43,26 @@ interface UploadedFile {
 const TASK_PAGE_SIZE = 50;
 
 export default function UploadPage() {
+  // Load saved state from localStorage
   const saved = loadState();
-  const [files, setFiles] = useState<UploadedFile[]>(() => saved?.files ?? []);
-  const [isRebuilding, setIsRebuilding] = useState(false);
-
-  const [isCleaning, setIsCleaning] = useState(false);
-  // Task list paging state
+  
+  // Core upload state
+  const [files, setFiles] = useState<UploadedFile[]>(() => saved?.files || []);
+  const [taskId, setTaskId] = useState<string | null>(() => saved?.taskId || null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [selectedPendingFiles, setSelectedPendingFiles] = useState<string[]>([]);
+  const pendingUploadTimer = useRef<NodeJS.Timeout | null>(null);
+  
+  // Task history state
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskOffset, setTaskOffset] = useState(0);
   const [hasMoreTasks, setHasMoreTasks] = useState(true);
   const loadingTasksRef = useRef<boolean>(false);
-  const [taskId, setTaskId] = useState<string | null>(() => saved?.taskId ?? null);
+  
+  // UI state
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const [isRebuilding, setIsRebuilding] = useState(false);
+  const [isCleaning, setIsCleaning] = useState(false);
 
   const [rebuildStatus, setRebuildStatus] = useState<{
     status: 'idle' | 'building' | 'success' | 'error';
@@ -96,7 +105,6 @@ export default function UploadPage() {
   }, []);
 
   // Infinite scroll observer
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!sentinelRef.current) return;
     const observer = new IntersectionObserver(entries => {
@@ -109,48 +117,74 @@ export default function UploadPage() {
     return () => observer.disconnect();
   }, [loadMoreTasks]);
 
-  const onDrop = useCallback((acceptedFiles: File[]) => {
-    const newFiles = acceptedFiles.map(file => ({
-      file,
-      name: file.name,
-      size: file.size,
-      type: getFileType(file.name),
-      status: 'pending' as const,
-    }));
-    setFiles(prev => [...prev, ...newFiles]);
-  }, []);
-
-  const { getRootProps, getInputProps, isDragActive } = useDropzone({
-    onDrop,
-    accept: {
-      'audio/*': ['.mp3', '.wav', '.m4a'],
-    },
-    multiple: true,
-  });
-
   function getFileType(filename: string): 'audio' | 'unknown' {
     const ext = filename.split('.').pop()?.toLowerCase();
     if (['mp3', 'wav', 'm4a'].includes(ext || '')) return 'audio';
     return 'unknown';
   }
 
-  const handleUpload = async () => {
-    const filesToUpload = files.filter(f => f.status === 'pending');
-    
-    if (filesToUpload.length === 0) {
-      toast.error('No files to upload');
+  const handleUpload = useCallback(async (forceUpload = false) => {
+    if (isUploading && !forceUpload) {
+      console.log('[DEBUG] Upload already in progress, not starting another');
       return;
     }
-
-    // Update status to uploading
-    setFiles(prev => 
-      prev.map(f => 
-        f.status === 'pending' ? { ...f, status: 'uploading' as const } : f
-      )
-    );
+    
+    // If force upload, make sure we set isUploading to false first
+    if (forceUpload) {
+      console.log('[DEBUG] Force upload requested, bypassing isUploading check');
+      // Explicitly reset isUploading right away
+      setIsUploading(false);
+    }
+    
+    // Find all pending files
+    const pendingFiles = files.filter(f => f.status === 'pending');
+    if (!pendingFiles.length) {
+      console.log('[DEBUG] No pending files to upload');
+      return;
+    }
+    
+    console.log(`[DEBUG] Starting upload of ${pendingFiles.length} files...`, {
+      pendingFiles: pendingFiles.map(f => ({ name: f.name, status: f.status })),
+      allFilesCount: files.length
+    });
+    
+    // CRITICAL FIX: Clearly mark that we're uploading at the component level
+    setIsUploading(true);
+    
+    // Mark selected pending files as uploading to show immediate UI feedback
+    const selectedPendingFileNames = pendingFiles.map(f => f.name);
+    
+    // Store which files are currently being uploaded for UI status display
+    setSelectedPendingFiles(selectedPendingFileNames);
+    
+    console.log(`[DEBUG] Marking files as uploading:`, selectedPendingFileNames);
+    
+    // First state update - mark files as uploading with a forced state refresh
+    // Using a function to ensure we have the latest state
+    setFiles(prevFiles => {
+      const updatedFiles = prevFiles.map(f => {
+        // Make sure we update all selected files to uploading state
+        if (selectedPendingFileNames.includes(f.name) && f.status === 'pending') {
+          console.log(`[DEBUG] Changing status for ${f.name}: pending -> uploading`);
+          return { ...f, status: 'uploading' as const };
+        }
+        return f;
+      });
+      
+      // Log the state change for debugging
+      console.log('[DEBUG] Updated file statuses:', 
+        updatedFiles
+          .filter(f => selectedPendingFileNames.includes(f.name))
+          .map(f => ({ name: f.name, status: f.status })));
+      
+      return updatedFiles;
+    });
+    
+    // Force a longer delay to ensure the UI properly updates
+    await new Promise(resolve => setTimeout(resolve, 200));
 
     try {
-      const result = await uploadFiles(filesToUpload.map(f => f.file!));
+      const result = await uploadFiles(pendingFiles.map(f => f.file!));
       console.log('uploadFiles returned', result);
       
       if (!result.success) {
@@ -181,7 +215,7 @@ export default function UploadPage() {
       }
 
       const successCount = result.processed_files.filter(f => f.status === 'success').length;
-      toast.success(`Uploaded ${successCount} of ${filesToUpload.length} files successfully`);
+      toast.success(`Uploaded ${successCount} of ${pendingFiles.length} files successfully`);
       
       const failedFiles = result.processed_files
         .filter(f => f.status === 'error' && f.error)
@@ -190,6 +224,9 @@ export default function UploadPage() {
       if (failedFiles.length > 0) {
         toast.error(`Some files failed to upload: ${failedFiles.join('; ')}`);
       }
+      
+      // Clear selected files as this batch is done
+      setSelectedPendingFiles([]);
     } catch (error) {
       console.error('Upload error:', error);
       const errorMessage = error instanceof Error ? error.message : 'Failed to upload files';
@@ -204,7 +241,7 @@ export default function UploadPage() {
         )
       );
     }
-  };
+  }, [files, isUploading, setIsUploading, setFiles, setTaskId, taskId, toast, uploadFiles]);
 
   // Clear taskId automatically when no files remain
   useEffect(()=>{
@@ -216,21 +253,162 @@ export default function UploadPage() {
   // Persist state
   useEffect(() => {
     saveState({ taskId, files });
-  }, [taskId, files]);
+  },[taskId, files]);
 
-  // Poll backend task status
-  useEffect(()=>{
-    if(!taskId) return;
-    const interval = setInterval(async ()=>{
-      const status = await getTaskStatus(taskId);
-      console.log('polled task status', status);
-      if(!status){
-        // Task not found (e.g. deleted on backend). Stop polling and clear persisted task id.
-        clearInterval(interval);
-        setTaskId(null);
-        setFiles(prev=>prev.map(f=>f.status==='processing'?{...f,status:'error',error:'Task not found'}:f));
-        return;
+  // Add files on drop
+  const onDrop = useCallback((acceptedFiles: File[]) => {
+    const newFiles = acceptedFiles.map(file => ({
+      file,
+      name: file.name,
+      size: file.size,
+      type: getFileType(file.name),
+      status: 'pending' as const,
+    }));
+    
+    console.log(`[DEBUG] Added ${newFiles.length} new files`);
+    
+    // Add files to state as pending
+    setFiles(prev => {
+      const updatedFiles = [...prev, ...newFiles];
+      return updatedFiles;
+    });
+    
+    // Critical: Check if we need to start upload or if this is a batch during active upload
+    if (!taskId && !isUploading) {
+      console.log('[DEBUG] No active task or upload - immediately calling handleUpload');
+      // Slight delay to ensure state updates complete
+      setTimeout(() => {
+        handleUpload();
+      }, 100);
+    } else {
+      console.log('[DEBUG] Files added during active upload - will be handled when current upload completes');
+    }
+  }, [taskId, isUploading, handleUpload]);
+
+  // Initialize useDropzone after handleUpload is defined
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    onDrop,
+    accept: {
+      'audio/*': ['.mp3', '.wav', '.m4a'],
+    },
+    multiple: true,
+  });
+  
+  // Auto-check for pending files and start upload automatically
+  const checkForPendingFiles = useCallback(() => {
+    console.log('[DEBUG] checkForPendingFiles called, current state:', {
+      taskId,
+      isUploading,
+      filesCount: files.length,
+      pendingCount: files.filter(f => f.status === 'pending').length,
+      queuedCount: files.filter(f => f.status === 'queued').length,
+      processingCount: files.filter(f => f.status === 'processing').length,
+      successCount: files.filter(f => f.status === 'success').length,
+      errorCount: files.filter(f => f.status === 'error').length
+    });
+    
+    // Only run if there's no active task and we're not already uploading
+    if (taskId || isUploading) {
+      console.log('[DEBUG] Task already running, not checking for pending files');
+      return;
+    }
+    
+    // Check for any pending files that need to be uploaded
+    const pendingFiles = files.filter(f => f.status === 'pending');
+    if (pendingFiles.length > 0) {
+      console.log(`[DEBUG] Found ${pendingFiles.length} pending files, starting new upload automatically`);
+      
+      // Clear any existing timer to prevent multiple uploads
+      if (pendingUploadTimer.current) {
+        clearTimeout(pendingUploadTimer.current);
+        pendingUploadTimer.current = null;
       }
+      
+      // Use a short timeout to ensure React state is stable before upload
+      pendingUploadTimer.current = setTimeout(() => {
+        console.log('[DEBUG] Auto-upload timer triggered, starting handleUpload()');
+        handleUpload();
+      }, 100); // Reduced timeout for faster response
+    } else {
+      console.log('[DEBUG] No pending files found');
+    }
+  }, [taskId, isUploading, files, handleUpload]);
+
+  // Function to safely schedule next batch upload after state updates are complete
+  // This is a key function that handles all the batch synchronization logic
+  const scheduleNextBatchUpload = useCallback(() => {
+    console.log('[DEBUG] scheduleNextBatchUpload called - preparing to start next batch');
+    
+    // Static counter to prevent multiple parallel uploads
+    // This is more reliable than a ref because it persists across renders
+    let schedulerInvocationId = Date.now();
+    console.log(`[DEBUG] Created scheduler with ID ${schedulerInvocationId}`);
+    
+    // CRITICAL FIX: FIRST we explicitly clear these flags to ensure state is reset
+    // This guarantees that by the time the scheduler runs, we're ready for a new batch
+    setIsUploading(false);
+    setTaskId(null);
+    
+    // Longer delay to ensure React state is completely updated before proceeding
+    // We now check multiple times to make absolutely sure we catch any pending files
+    setTimeout(() => {
+      // CRITICAL FIX: Force a re-fetch of the current state directly from the DOM
+      // This bypasses React state closure issues and gives us the true live state
+      const currentPendingFiles = document.querySelectorAll('[data-status="pending"]').length;
+      
+      console.log(`[DEBUG] Scheduler ${schedulerInvocationId} FIRST CHECK with fresh DOM state:`);
+      console.log(`[DEBUG] Current pending files in DOM: ${currentPendingFiles}`);
+      console.log(`[DEBUG] Current taskId: ${taskId === null ? 'null' : taskId}`);
+      console.log(`[DEBUG] Current isUploading: ${isUploading}`);
+      
+      if (currentPendingFiles > 0) {
+        // One more brief delay to ensure everything is stable
+        setTimeout(() => {
+          console.log(`[DEBUG] Scheduler ${schedulerInvocationId} SECOND CHECK, about to trigger new batch:`);
+          console.log(`[DEBUG] Verified pending files: ${document.querySelectorAll('[data-status="pending"]').length}`);
+          
+          // CRITICAL FIX: Don't check isUploading here since we've already explicitly reset it
+          // but React's state updates might not have propagated yet.
+          // Just proceed if we find pending files.
+          const pendingFileCount = document.querySelectorAll('[data-status="pending"]').length;
+          if (pendingFileCount > 0) {
+            console.log(`[DEBUG] Scheduler ${schedulerInvocationId}: Now triggering handleUpload with ${pendingFileCount} pending files`);
+            handleUpload();
+          } else {
+            console.log(`[DEBUG] Scheduler ${schedulerInvocationId}: Final check - no pending files found`);
+          }
+        }, 200);
+      } else {
+        console.log(`[DEBUG] Scheduler ${schedulerInvocationId}: No pending files found, nothing to do`);
+      }
+    }, 500); // Shorter initial delay since we're now explicitly resetting state
+  }, [taskId, isUploading, handleUpload]); // Only depend on these values, not files
+  
+  // Poll backend task status
+  useEffect(() => {
+    if (!taskId) return;
+    
+    console.log('Starting polling for task', taskId);
+    setIsUploading(true);
+    
+    const interval = setInterval(async () => {
+      try {
+        const status = await getTaskStatus(taskId);
+        console.log('Task status:', status);
+
+        if (!status) {
+          // Task not found (e.g. deleted on backend). Stop polling and clear persisted task id.
+          console.log('Task not found, resetting state');
+          clearInterval(interval);
+          setTaskId(null);
+          setIsUploading(false);
+          setFiles(prev => prev.map(f => 
+            f.status === 'processing' ? 
+              {...f, status: 'error', error: 'Task not found'} : 
+              f
+          ));
+          return;
+        }
       
       const isProcessingState = (s: string | undefined) => {
         if (!s) return false;
@@ -259,26 +437,89 @@ export default function UploadPage() {
           }
         };
 
-        setFiles(prev => prev.map(f => {
-          // backend may send just base filename; normalize by comparing base names
-          // Match by filename after unicode normalization (NFC) to handle Cyrillic differences
-          const normalize = (s: string) => s.normalize('NFC');
-          const backend = status.files.find((bf: any) => {
-            if (!bf.filename) return false;
-            return normalize(bf.filename.split('/').pop() || '') === normalize(f.name);
+        // Create a deep copy of the current files state to modify
+        // This ensures we detect any status changes accurately
+        setFiles(prev => {
+          const updatedFiles = [...prev];
+          
+          // First, update all files that have entries in the backend status
+          status.files.forEach((backendFile: any) => {
+            if (!backendFile.filename) return;
+            
+            const normalize = (s: string) => s.normalize('NFC');
+            const backendFilename = normalize(backendFile.filename.split('/').pop() || '');
+            
+            // Find matching file in our state
+            const fileIndex = updatedFiles.findIndex(f => 
+              normalize(f.name) === backendFilename
+            );
+            
+            if (fileIndex >= 0) {
+              const newStatus = mapBackendStatus(backendFile.status);
+              anyProcessing = anyProcessing || newStatus === 'processing';
+              
+              // Only update if status is changing
+              if (updatedFiles[fileIndex].status !== newStatus) {
+                console.log(`[DEBUG] File ${updatedFiles[fileIndex].name} status change: ${updatedFiles[fileIndex].status} -> ${newStatus}`);
+                updatedFiles[fileIndex] = { ...updatedFiles[fileIndex], status: newStatus };
+              }
+            }
           });
-          const newStatus = mapBackendStatus(backend?.status);
-          anyProcessing = anyProcessing || newStatus === 'processing';
-          return { ...f, status: newStatus };
-        }));
+          
+          return updatedFiles;
+        });
 
       }
-      if(status.status==='completed' || status.status==='failed'){
-        clearInterval(interval);
+        // If task is complete or failed, reset the state
+        if (status.status === 'completed' || status.status === 'failed') {
+          console.log(`[DEBUG] Task ${taskId} ${status.status}, cleaning up and checking for more pending uploads`);
+          console.log('[DEBUG] Files state at task completion:', {
+            totalFiles: files.length,
+            pendingCount: files.filter(f => f.status === 'pending').length,
+            queuedCount: files.filter(f => f.status === 'queued').length,
+            processingCount: files.filter(f => f.status === 'processing').length,
+            successCount: files.filter(f => f.status === 'success').length,
+            errorCount: files.filter(f => f.status === 'error').length
+          });
+          
+          clearInterval(interval);
+          
+          // IMMEDIATE ACTION: Store any pending files before clearing state
+          const pendingFiles = files.filter(f => f.status === 'pending');
+          const hasPendingFiles = pendingFiles.length > 0;
+          
+          console.log(`[DEBUG] Found ${pendingFiles.length} pending files before state reset`);
+          
+          // Step 1: Clear the task ID and update upload status
+          setTaskId(null);
+          setIsUploading(false);
+          
+          // Step 2: Reset any queued files to pending state
+          setFiles(prev => {
+            return prev.map(f => 
+              f.status === 'queued' ? { ...f, status: 'pending' as const } : f
+            );
+          });
+          
+          // DIRECT APPROACH: If we have pending files, immediately trigger handleUpload 
+          // with forceUpload=true to bypass isUploading check
+          if (hasPendingFiles) {
+            console.log('[DEBUG] Pending files found, directly scheduling next batch');
+            setTimeout(() => {
+              console.log('[DEBUG] Directly triggering next batch upload with FORCE flag');
+              handleUpload(true); // Use forceUpload=true to bypass isUploading check
+            }, 500);
+          } else {
+            console.log('[DEBUG] No pending files found after task completion');
+          }
+        }
+      } catch (error) {
+        console.error('Error polling task status:', error);
+        // Don't interrupt polling on temporary errors
       }
     },3000);
     return ()=>clearInterval(interval);
-  },[taskId]);
+  },[taskId, files, checkForPendingFiles]);
 
   // Function to check rebuild status
   const checkRebuildStatus = useCallback(async () => {
@@ -469,19 +710,42 @@ export default function UploadPage() {
           {files.length > 0 && (
             <div className="mt-8">
               <div className="flex justify-between items-center mb-4">
-                <h2 className="text-lg font-medium text-gray-900">Files to upload ({files.length})</h2>
+                <h2 className="text-lg font-medium text-gray-900">
+                  Files to upload ({files.filter(f => f.status !== 'success').length})
+                  {files.filter(f => f.status === 'success').length > 0 && (
+                    <span className="ml-2 text-sm text-gray-500">
+                      ({files.filter(f => f.status === 'success').length} of {files.length} completed)
+                    </span>
+                  )}
+                </h2>
                 <div className="flex space-x-4">
-                 <button
-                   onClick={handleUpload}
-                   disabled={!files.some(f => f.status === 'pending')}
+                  <button
+                   onClick={() => handleUpload(false)}
+                   disabled={files.filter(f => f.status === 'pending').length === 0 || isUploading}
                    className={`inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white ${
-                     files.some(f => f.status === 'pending')
+                     files.filter(f => f.status === 'pending').length > 0 && !isUploading
                        ? 'bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500'
                        : 'bg-gray-400 cursor-not-allowed'
                    }`}
                  >
-                   Upload All
+                   {isUploading ? 'Uploading...' : 'Upload All'}
                  </button>
+                 
+                 {/* Upload status indicators */}
+                 {isUploading && (
+                   <span className="text-sm text-amber-600 flex items-center animate-pulse">
+                     <ClockIcon className="h-4 w-4 mr-1" />
+                     Upload in progress...
+                   </span>
+                 )}
+                 
+                 {!isUploading && files.some(f => f.status === 'pending') && (
+                   <span className="text-sm text-blue-600 flex items-center">
+                     <InformationCircleIcon className="h-4 w-4 mr-1" />
+                     {files.filter(f => f.status === 'pending').length} pending files
+                   </span>
+                 )}
+                 
                  <div ref={sentinelRef} />
                  <button
                    onClick={handleClearCompleted}
@@ -500,7 +764,7 @@ export default function UploadPage() {
               <div className={`bg-white shadow overflow-hidden sm:rounded-md ${files.length > 10 ? 'max-h-80 overflow-y-auto' : ''}`}>
                 <ul className="divide-y divide-gray-200">
                   {files.map((file, index) => (
-                    <li key={`${file.name}-${index}`}>
+                    <li key={`${file.name}-${index}`} data-status={file.status} data-file-name={file.name}>
                       <div className="px-4 py-4 sm:px-6">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center min-w-0">
@@ -511,12 +775,13 @@ export default function UploadPage() {
                               <p className="text-sm font-medium text-gray-900 truncate">
                                 {file.name}
                               </p>
-                              <p className="text-xs text-gray-500">
-                                {file.status === 'queued' && 'Queued'}
-                                {file.status === 'processing' && 'Transcribing...'}
-                                {file.status === 'pending' && 'Ready to upload'}
-                                {file.status === 'success' && 'Completed'}
-                                {file.status === 'error' && 'Error'}
+                              <p className="text-sm text-gray-500 truncate">
+                                {isUploading && selectedPendingFiles.includes(file.name) ? 'Uploading...' :
+                                 file.status === 'pending' ? 'Ready to upload' : 
+                                 file.status === 'uploading' ? 'Uploading...' : 
+                                 file.status === 'queued' ? 'Processing...' : 
+                                 file.status === 'error' ? 'Error' : 
+                                 file.status === 'success' ? 'Complete' : file.status}
                               </p>
                               <p className="text-xs text-gray-500">
                                 {file.type === 'audio' ? 'Audio' : 'Other'} • {Math.round((file.file?.size ?? file.size) / 1024)} KB

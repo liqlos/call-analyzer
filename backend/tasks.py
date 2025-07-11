@@ -256,8 +256,23 @@ class TaskManager:
                 for fr in file_rows:
                     try:
                         fr_status_enum = TaskStatus(fr.status)
+                        
+                        # Validate COMPLETED status by checking transcription existence
+                        if fr_status_enum == TaskStatus.COMPLETED:
+                            # Find expected transcription path
+                            transcription_path = os.path.join(task.output_dir, "transcriptions", f"{os.path.splitext(fr.filename)[0]}.json")
+                            
+                            # If transcription file doesn't exist, reset status to PENDING
+                            if not os.path.exists(transcription_path):
+                                logger.warning(f"Missing transcription file for '{fr.filename}' in task {rec.id} - resetting to PENDING")
+                                fr_status_enum = TaskStatus.PENDING
+                                
+                                # Update database record
+                                fr.status = TaskStatus.PENDING.value
+                                db.add(fr)
                     except ValueError:
                         fr_status_enum = TaskStatus.PENDING
+                    
                     task.files.append(
                         FileProcessingStatus(filename=fr.filename, status=fr_status_enum)
                     )

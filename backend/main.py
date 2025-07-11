@@ -61,27 +61,31 @@ def _get_startup_whisper_model() -> str:
     2. WHISPER_MODEL environment variable (compose/default)
     3. Hard-coded default 'medium'
     """
-    # 1) Explicit environment variable overrides everything
-    env_val = os.getenv("WHISPER_MODEL")
-    if env_val:
-        logger.info("Using Whisper model from WHISPER_MODEL env: %s", env_val)
-        return env_val
-
-    # 2) Otherwise fall back to whatever is stored in DB
+    # IMPORTANT: Always check DB first and return that value if exists, completely ignoring env vars
+    # This ensures user settings always take precedence
     try:
         from models import SessionLocal, AppConfig  # local import to avoid early SQLAlchemy initialization issues
         with SessionLocal() as db:
             cfg = AppConfig.get_config(db)
             if cfg and cfg.whisper_model:
-                logger.info("Found Whisper model '%s' in DB config", cfg.whisper_model)
+                logger.info("Found Whisper model '%s' in DB config - using this regardless of env vars", cfg.whisper_model)
+                
+                # Clear any environment variable to ensure consistency
+                if "WHISPER_MODEL" in os.environ:
+                    logger.info("Clearing WHISPER_MODEL env var to prevent conflicts with DB setting")
+                    del os.environ["WHISPER_MODEL"]
+                    
                 return cfg.whisper_model
     except Exception as e:  # pragma: no cover
-        logger.warning("Could not read Whisper model from DB (will use default): %s", e)
+        logger.warning("Could not read Whisper model from DB (will check environment): %s", e)
 
-    # 3) Hard-coded default
-    logger.info("Falling back to default Whisper model 'medium'")
-    return "medium"
+    # Only check environment if DB setting doesn't exist
+    env_val = os.getenv("WHISPER_MODEL")
+    if env_val:
+        logger.info("Using Whisper model from WHISPER_MODEL env: %s", env_val)
+        return env_val
 
+    # Hard-coded default
     logger.info("Falling back to default Whisper model 'medium'")
     return "medium"
 
@@ -791,7 +795,7 @@ async def rebuild_index(force: bool = False, reanalyze_emotions: bool = False):
 
 @app.get("/api/search")
 async def search(
-    q: str = Query(..., min_length=1),
+    q: Optional[str] = Query(None),
     k: int = Query(10, alias="limit"),
     speaker: Optional[str] = Query(None, description="Filter results by speaker ID (canonical or alias)"),
     emotion: Optional[str] = Query(None, description="Filter results by dominant emotion")
@@ -803,22 +807,31 @@ async def search(
             detail="Service not ready. The system is still initializing."
         )
     
-    if not q or not q.strip():
-        raise HTTPException(status_code=400, detail="Query cannot be empty")
+    # Allow empty query only if speaker or emotion filters are provided
+    if (not q or not q.strip()) and not speaker and not emotion:
+        raise HTTPException(status_code=400, detail="Please provide a search query or select a speaker/emotion filter")
     
     try:
-        logger.info(f"Processing search query: {q[:100]}...")
-        
-        # Encode query (SentenceTransformer returns list/np.ndarray)
-        query_embedding = model.encode([q], convert_to_numpy=True)
-        if query_embedding.ndim == 1:
-            query_embedding = query_embedding.reshape(1, -1)
-        # FAISS expects float32
-        query_embedding = query_embedding.astype('float32')
-        
-        # Search in FAISS
-        k = min(k, 100)  # Limit max results
-        distances, indices = index.search(query_embedding, k)
+        # If query is provided, use semantic search
+        if q and q.strip():
+            logger.info(f"Processing search query: {q[:100]}...")
+            
+            # Encode query (SentenceTransformer returns list/np.ndarray)
+            query_embedding = model.encode([q], convert_to_numpy=True)
+            if query_embedding.ndim == 1:
+                query_embedding = query_embedding.reshape(1, -1)
+            # FAISS expects float32
+            query_embedding = query_embedding.astype('float32')
+            
+            # Search in FAISS
+            k = min(k, 100)  # Limit max results
+            distances, indices = index.search(query_embedding, k)
+        else:
+            # If no query but has filters, return all segments (we'll filter later)
+            logger.info("No query provided, using filters only")
+            indices = np.array([list(range(min(len(segment_info), 100)))])
+            # Use dummy scores (all 1.0) since we're not doing semantic search
+            distances = np.ones_like(indices, dtype=np.float32)
         
         # Initialize speaker manager for canonical mapping (may raise if not yet initialized)
         try:
@@ -830,10 +843,16 @@ async def search(
 
         # Prepare results
         results = []
+        limit_results = 100  # Safety limit for non-query searches
+        
         for i, (idx, score) in enumerate(zip(indices[0], distances[0])):
             if idx >= len(segment_info):
                 continue
 
+            # Apply early limit for non-query searches to avoid returning too many results
+            if not q and len(results) >= limit_results:
+                break
+                
             seg = segment_info[idx]
             raw_seg_speaker = seg.get('speaker') or 'Unknown'
             canonical_seg_speaker = sm.canonicalize(raw_seg_speaker) if sm else raw_seg_speaker

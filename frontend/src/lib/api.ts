@@ -343,6 +343,7 @@ export interface AppSettings {
   speaker_similarity: number | null;
   min_speakers: number | null;
   max_speakers: number | null;
+  speaker_merge_min_sim: number | null;
   emotion_analysis_enabled: boolean;
   allow_model_change: boolean;
   allow_similarity_change: boolean;
@@ -355,6 +356,7 @@ export interface UpdateSettingsPayload {
   speaker_similarity?: number | null;
   min_speakers?: number | null;
   max_speakers?: number | null;
+  speaker_merge_min_sim?: number | null;
   emotion_analysis_enabled?: boolean;
 }
 

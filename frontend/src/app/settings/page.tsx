@@ -107,6 +107,11 @@ export default function SettingsPage() {
     setForm({ ...form, max_speakers: parseInt(e.target.value, 10) } as AppSettings);
   };
 
+  const handleSpeakerMergeMinSimChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!form) return;
+    setForm({ ...form, speaker_merge_min_sim: parseFloat(e.target.value) } as AppSettings);
+  };
+
   const handleLanguageChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     if (!form) return;
     setForm({ ...form, language: e.target.value } as AppSettings);
@@ -125,6 +130,9 @@ export default function SettingsPage() {
         huggingface_token: form.huggingface_token,
         whisper_model: form.whisper_model,
         speaker_similarity: form.speaker_similarity,
+        min_speakers: form.min_speakers,
+        max_speakers: form.max_speakers,
+        speaker_merge_min_sim: form.speaker_merge_min_sim,
         language: form.language,
         emotion_analysis_enabled: form.emotion_analysis_enabled,
       });
@@ -323,6 +331,37 @@ export default function SettingsPage() {
               />
               <p className="text-xs text-gray-500">
                 The maximum number of speakers to detect in audio files.
+              </p>
+            </div>
+
+            {/* Speaker Merge Minimum Similarity */}
+            <div className="space-y-2">
+              <label className="block text-sm font-medium text-gray-600">
+                Speaker Merge Minimum Similarity
+              </label>
+              <div className="flex items-center gap-4">
+                <input
+                  type="range"
+                  min="0"
+                  max="0.5"
+                  step="0.01"
+                  value={form.speaker_merge_min_sim ?? 0.05}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChange('speaker_merge_min_sim', parseFloat(e.target.value))}
+                  className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                />
+                <span className="text-sm font-medium w-12 text-center">{form.speaker_merge_min_sim ?? 0.05}</span>
+              </div>
+              <input
+                type="number"
+                min="0"
+                max="0.5"
+                step="0.01"
+                value={form.speaker_merge_min_sim ?? 0.05}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChange('speaker_merge_min_sim', parseFloat(e.target.value))}
+                className="w-full rounded-lg border border-gray-300 px-4 py-2.5 text-sm shadow-sm transition-all duration-200 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
+              <p className="text-xs text-gray-500">
+                Minimum similarity threshold for merging speakers during clustering. Lower values allow more aggressive merging, which improves performance but may reduce accuracy.
               </p>
             </div>
 

@@ -72,7 +72,8 @@ export default function SearchPage() {
   const debounceTimeout = useRef<NodeJS.Timeout | null>(null);
 
   const performSearch = useCallback(async (searchQuery: string) => {
-    if (!searchQuery.trim()) {
+    // Allow empty query if speaker or emotion filters are set
+    if (!searchQuery.trim() && !selectedSpeaker && !selectedEmotion) {
       setResults([]);
       return;
     }
@@ -107,7 +108,7 @@ export default function SearchPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [selectedSpeaker]);
+  }, [selectedSpeaker, selectedEmotion]);
 
   // Load speaker list and settings on mount
   useEffect(() => {
@@ -131,12 +132,13 @@ export default function SearchPage() {
     })();
   }, []);
 
-  // Trigger new search when speaker selection changes
+  // Trigger new search when speaker or emotion selection changes
   useEffect(() => {
-    if (query.trim()) {
+    // Allow search with empty query if speaker or emotion is selected
+    if (query.trim() || selectedSpeaker || selectedEmotion) {
       performSearch(query);
     }
-  }, [selectedSpeaker, selectedEmotion]);
+  }, [selectedSpeaker, selectedEmotion, performSearch]);
 
   // Debounced search
   const debouncedSearch = useCallback((searchQuery: string) => {
@@ -161,13 +163,13 @@ export default function SearchPage() {
 
   const handleSearch = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (query.trim()) {
+    if (query.trim() || selectedSpeaker || selectedEmotion) {
       performSearch(query);
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && query.trim()) {
+    if (e.key === 'Enter' && (query.trim() || selectedSpeaker || selectedEmotion)) {
       performSearch(query);
     }
   };
@@ -175,9 +177,10 @@ export default function SearchPage() {
   const handleQueryChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newQuery = e.target.value;
     setQuery(newQuery);
-    if (newQuery.trim()) {
+    
+    if (newQuery.trim() || selectedSpeaker || selectedEmotion) {
       debouncedSearch(newQuery);
-    } else {
+    } else if (!selectedSpeaker && !selectedEmotion) {
       setResults([]);
     }
   };
@@ -256,35 +259,29 @@ export default function SearchPage() {
                   value={query}
                   onChange={handleQueryChange}
                   onKeyDown={handleKeyDown}
-                  className="block w-full pl-12 pr-20 py-4 rounded-lg border-2 border-gray-200 focus:border-indigo-500 focus:ring-indigo-500 text-gray-900 placeholder-gray-500 transition-all duration-200"
-                  placeholder="Search for keywords, phrases, or topics..."
+                  className="block w-full pl-12 pr-4 py-4 rounded-lg border-2 border-gray-200 focus:border-indigo-500 focus:ring-indigo-500 text-gray-900 placeholder-gray-500 transition-all duration-200"
+                  placeholder="Search for keywords or phrases (optional with filters)..."
                   aria-label="Search transcriptions"
                 />
-                <div className="absolute inset-y-0 right-0 flex items-center pr-3">
-                  <button
-                    type="submit"
-                    disabled={isLoading || !query.trim()}
-                    className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg shadow-sm text-white font-medium transition-all duration-200 ${
-                      isLoading || !query.trim() 
-                        ? 'bg-indigo-300 cursor-not-allowed' 
-                        : 'bg-gradient-to-r from-blue-600 to-indigo-700 hover:from-blue-700 hover:to-indigo-800 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500'
-                    }`}
-                  >
-                    {isLoading ? (
-                      <>
-                        <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                        </svg>
-                        Searching...
-                      </>
-                    ) : 'Search'}
-                  </button>
-                </div>
+                <button
+                  type="submit"
+                  className="absolute inset-y-0 right-0 px-6 py-2 bg-gradient-to-r from-blue-600 to-indigo-700 text-white font-medium rounded-r-lg hover:from-blue-700 hover:to-indigo-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  disabled={isLoading || !(query.trim() || selectedSpeaker || selectedEmotion)}
+                >
+                  {isLoading ? (
+                    <div className="flex items-center">
+                      <svg className="animate-spin h-4 w-4 mr-2" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                      </svg>
+                      Searching...
+                    </div>
+                  ) : 'Search'}
+                </button>
               </div>
             </form>
           </div>
-
+          
           {isLoading ? (
             <div className="flex justify-center items-center py-16">
               <div className="flex flex-col items-center animate-fadeIn">
@@ -297,7 +294,8 @@ export default function SearchPage() {
             <div className="space-y-6">
               <div className="bg-indigo-50 border border-indigo-100 rounded-lg p-4 flex items-center justify-between">
                 <div className="text-sm font-medium text-indigo-800">
-                  Found <span className="font-semibold">{results.length}</span> result{results.length !== 1 ? 's' : ''} for &quot;<span className="font-semibold">{query}</span>&quot;
+                  Found <span className="font-semibold">{results.length}</span> result{results.length !== 1 ? 's' : ''}
+                  {query ? ` for "${query}"` : ''}
                 </div>
                 <div className="text-xs text-indigo-600 bg-white rounded-full px-3 py-1 shadow-sm">
                   {selectedSpeaker && speakers.find((s: Speaker) => s.id === selectedSpeaker) ? 
@@ -381,15 +379,15 @@ export default function SearchPage() {
                                 result.emotions && Object.keys(result.emotions).length > 0 ? (
                                   <div className="flex flex-wrap gap-1">
                                     {Object.entries(result.emotions || {})
-                                      .sort((a: [string, unknown], b: [string, unknown]) => Number(b[1]) - Number(a[1]))
+                                      .sort((a: [string, number], b: [string, number]) => b[1] - a[1])
                                       .slice(0, 3) // Show only top 3 emotions
                                       .map(([emotion, probability]) => (
                                         <div 
                                           key={emotion} 
                                           className={`text-xs px-2 py-1 rounded-full ${getEmotionStyles(emotion)}`}
-                                          title={`${emotion}: ${Math.round(Number(probability) * 100)}%`}
+                                          title={`${emotion}: ${Math.round(probability * 100)}%`}
                                         >
-                                          {emotion}: {(Number(probability) * 100).toFixed(1)}%
+                                          {emotion}: {(probability * 100).toFixed(1)}%
                                         </div>
                                       ))
                                     }
@@ -418,13 +416,9 @@ export default function SearchPage() {
                 </div>
               </div>
             </div>
-          ) : query ? (
-            <div className="text-center py-12">
-              <p className="text-gray-500">No results found for &quot;{query}&quot;</p>
-            </div>
           ) : (
             <div className="text-center py-12">
-              <p className="text-gray-500">Enter a search term to find matching audio segments</p>
+              <p className="text-gray-500">Enter a search term or select filters to find matching audio segments</p>
             </div>
           )}
         </div>

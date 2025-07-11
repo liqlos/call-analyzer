@@ -4,7 +4,6 @@ x-shared-env: &shared-env
   UPLOAD_FOLDER: /app/data/uploads
   INDEX_DIR: /data/indices
   HF_HOME: /data/huggingface
-  WHISPER_MODEL: tiny
   DEVICE: ${DEVICE:-cuda}  # Set to 'cpu' if no GPU is available
   HUGGINGFACE_TOKEN: "YOUR TOKEN HERE"  # Disable speaker diarization for now
   PYANNOTE_CACHE: /data/pyannote/cache

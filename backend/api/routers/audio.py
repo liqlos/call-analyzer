@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 import time
 import uuid
 
-from models import ProcessedFile, get_db
+from models import ProcessedFile, AppConfig, get_db
 from sqlalchemy.orm import Session
 from tasks import AudioProcessingTask, TaskStatus
 from task_manager import get_task_manager
@@ -126,6 +126,16 @@ async def upload_batch_audio(
                 # Check if file is a duplicate
                 file_hash = ProcessedFile.compute_file_hash(file_path)
                 is_duplicate = ProcessedFile.is_file_processed(db, file_path)
+                
+                # Clean up stale DB records if transcription file is missing
+                if not is_duplicate:
+                    # Check if there's a DB record but is_file_processed returned False due to missing transcription
+                    existing_record = db.query(ProcessedFile).filter(ProcessedFile.file_hash == file_hash).first()
+                    if existing_record:
+                        logger.info(f"Deleting stale ProcessedFile record for {file_path} with missing transcription")
+                        # Delete the stale record to ensure clean reprocessing
+                        db.delete(existing_record)
+                        db.commit()
                 
                 saved_files.append({
                     "filename": os.path.basename(file_path),
@@ -588,8 +598,10 @@ def _recompute_speakers_task(json_files: List[str]):
             except Exception as e:
                 logger.warning(f"Failed processing {json_path}: {e}")
 
-        # Merge similar speakers (same as before, simplified)
-        merge_min_sim = float(os.getenv("SPEAKER_MERGE_MIN_SIM", "0.05"))
+        # Merge similar speakers using config value or fallback to env var
+        db = get_db()
+        config = AppConfig.get_config(db)
+        merge_min_sim = config.speaker_merge_min_sim if config and config.speaker_merge_min_sim is not None else float(os.getenv("SPEAKER_MERGE_MIN_SIM", "0.05"))
         while True:
             pair = speaker_manager.find_most_similar_pair(min_similarity=merge_min_sim)
             if pair is None:

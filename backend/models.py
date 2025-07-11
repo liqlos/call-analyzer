@@ -47,12 +47,27 @@ class ProcessedFile(Base):
     
     @classmethod
     def is_file_processed(cls, db, file_path: str) -> bool:
-        """Check if a file has already been processed."""
+        """Check if a file has already been processed and if its transcription still exists."""
         if not os.path.exists(file_path):
             return False
             
         file_hash = cls.compute_file_hash(file_path)
-        return db.query(cls).filter(cls.file_hash == file_hash).first() is not None
+        processed_record = db.query(cls).filter(cls.file_hash == file_hash).first()
+        
+        # If no record exists, it's definitely not processed
+        if not processed_record:
+            return False
+            
+        # If there's a record but no transcription path stored, consider it unprocessed
+        if not processed_record.transcription_path:
+            return False
+            
+        # If the transcription file doesn't exist on disk, consider it unprocessed
+        if not os.path.exists(processed_record.transcription_path):
+            return False
+            
+        # File exists and has valid transcription data
+        return True
     
     @classmethod
     def mark_as_processed(
@@ -127,6 +142,7 @@ class AppConfig(Base):
     # Minimum and maximum number of speakers expected in an audio file (used by clustering)
     min_speakers = Column(Integer, nullable=True)
     max_speakers = Column(Integer, nullable=True)
+    speaker_merge_min_sim = Column(Float, nullable=True)  # Min similarity threshold for speaker merging during clustering
     emotion_analysis_enabled = Column(Boolean, nullable=True, default=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -175,6 +191,8 @@ if engine.url.get_backend_name() == "sqlite":
             conn.execute(text("ALTER TABLE app_config ADD COLUMN max_speakers INTEGER"))
         if "emotion_analysis_enabled" not in columns:
             conn.execute(text("ALTER TABLE app_config ADD COLUMN emotion_analysis_enabled BOOLEAN DEFAULT 1"))
+        if "speaker_merge_min_sim" not in columns:
+            conn.execute(text("ALTER TABLE app_config ADD COLUMN speaker_merge_min_sim FLOAT"))
 
         # ---- rudimentary migration for task_files.file_path ----
         columns_tf = [col["name"] for col in insp.get_columns("task_files")]
