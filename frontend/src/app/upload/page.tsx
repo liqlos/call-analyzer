@@ -629,15 +629,7 @@ export default function UploadPage() {
             )}
           </div>
 
-          <div className="mt-8 border-t border-gray-200 pt-6">
-            <h2 className="text-lg font-medium text-gray-900 mb-4">How to use</h2>
-            <ol className="list-decimal pl-5 space-y-2 text-sm text-gray-700">
-              <li>Upload your audio files (.mp3, .wav, .m4a)</li>
-              <li>Click &quot;Upload All&quot; to upload the files to the server</li>
-              <li>Click &quot;Rebuild Index&quot; to update the search index with the new files</li>
-              <li>Go to the <Link href="/" className="text-blue-600 hover:underline">Search</Link> page to search through your transcriptions</li>
-            </ol>
-          </div>
+
         </div>
       </div>
     </div>
