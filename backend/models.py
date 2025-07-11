@@ -127,6 +127,7 @@ class AppConfig(Base):
     # Minimum and maximum number of speakers expected in an audio file (used by clustering)
     min_speakers = Column(Integer, nullable=True)
     max_speakers = Column(Integer, nullable=True)
+    emotion_analysis_enabled = Column(Boolean, nullable=True, default=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     @classmethod
@@ -172,6 +173,8 @@ if engine.url.get_backend_name() == "sqlite":
             conn.execute(text("ALTER TABLE app_config ADD COLUMN min_speakers INTEGER"))
         if "max_speakers" not in columns:
             conn.execute(text("ALTER TABLE app_config ADD COLUMN max_speakers INTEGER"))
+        if "emotion_analysis_enabled" not in columns:
+            conn.execute(text("ALTER TABLE app_config ADD COLUMN emotion_analysis_enabled BOOLEAN DEFAULT 1"))
 
         # ---- rudimentary migration for task_files.file_path ----
         columns_tf = [col["name"] for col in insp.get_columns("task_files")]

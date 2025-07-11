@@ -50,6 +50,10 @@ class SettingsIn(BaseModel):
         le=9999,
         description="Maximum expected number of speakers in an audio file",
     )
+    emotion_analysis_enabled: Optional[bool] = Field(
+        None,
+        description="Enable emotion analysis for audio transcription",
+    )
 
 
 class SettingsOut(SettingsIn):
@@ -88,6 +92,7 @@ def _get_default_settings() -> dict:
         "speaker_similarity": float(os.getenv("MIN_SPEAKER_SIMILARITY", "0.6")),
         "min_speakers": int(os.getenv("MIN_SPEAKERS", "2")),
         "max_speakers": int(os.getenv("MAX_SPEAKERS", "2")),
+        "emotion_analysis_enabled": True,
     }
 
 
@@ -105,6 +110,7 @@ def get_settings(db: Session = Depends(get_db)):
         speaker_similarity=cfg.speaker_similarity if cfg.speaker_similarity is not None else defaults["speaker_similarity"],
         min_speakers=cfg.min_speakers if cfg.min_speakers is not None else defaults["min_speakers"],
         max_speakers=cfg.max_speakers if cfg.max_speakers is not None else defaults["max_speakers"],
+        emotion_analysis_enabled=cfg.emotion_analysis_enabled if cfg.emotion_analysis_enabled is not None else defaults["emotion_analysis_enabled"],
         allow_model_change=allow_change,
         allow_similarity_change=allow_change,
     )
@@ -132,6 +138,7 @@ def update_settings(new_cfg: SettingsIn, db: Session = Depends(get_db)):
         speaker_similarity=new_cfg.speaker_similarity,
         min_speakers=new_cfg.min_speakers,
         max_speakers=new_cfg.max_speakers,
+        emotion_analysis_enabled=new_cfg.emotion_analysis_enabled,
     )
 
     # Update environment variables so other components can pick up changes right away

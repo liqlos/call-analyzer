@@ -18,6 +18,7 @@ A high-performance web application for analyzing and searching through call tran
 ### 🎙️ Audio Processing
 - **Batch Upload**: Upload multiple audio files at once for processing
 - **Automatic Speech-to-Text**: Russian language transcription using OpenAI's Whisper
+- **Advanced Emotion Analysis**: Real-time emotion detection in audio segments using wav2vec2-based deep learning model
 - **Multiple Formats**: Support for MP3, WAV, OGG, and other common audio formats
 - **Configurable Models**: Choose from different model sizes (tiny, base, small, medium, large)
 
@@ -67,6 +68,7 @@ This design lets you upload new calls once, then iteratively refine speaker clus
 - **Semantic Search**: Natural language search through transcriptions
 - **Context-Aware**: Understands meaning and context in Russian
 - **Relevance Ranking**: Results sorted by relevance with timestamps
+- **Emotion Insights**: View emotional tone for each search result and overall call sentiment
 
 ### 🎧 Playback & Synchronization
 - **Synchronized Playback**: Listen to audio while following along with the transcript
@@ -141,6 +143,8 @@ X-API-Key: your-api-key-here
 | `GET`  | `/api/audio/tasks` | List all processing tasks |
 | `DELETE` | `/api/audio/tasks/clear` | Remove old completed tasks |
 
+**Note**: Audio processing includes emotion analysis by default. Emotion data is stored with each segment.
+
 #### Speaker Management
 
 | Method | Endpoint | Description |
@@ -155,7 +159,7 @@ X-API-Key: your-api-key-here
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET`  | `/api/search` | Search through transcriptions |
+| `GET`  | `/api/search` | Search through transcriptions with emotion data |
 | `POST` | `/api/rebuild-index` | Rebuild the search index |
 | `POST` | `/api/clean-data` | Delete all uploads, transcriptions and indices |
 
@@ -295,6 +299,17 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+
+class SearchResult(BaseModel):
+    text: str
+    start_time: float
+    file_name: str
+    audio_file: str
+    speaker: str
+    speakers: List[str]
+    score: float
+    emotions: Dict[str, float] = Field(default_factory=dict)  # Emotion probabilities
+    dominant_emotion: Optional[str] = None  # Dominant emotion for the segment
 ```
 
 ### Environment Variables

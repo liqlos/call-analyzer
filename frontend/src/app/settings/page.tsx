@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 'use client';
 
-import { useEffect, useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { toast } from 'react-hot-toast';
 import {
   getSettings,
@@ -82,6 +82,41 @@ export default function SettingsPage() {
     setForm({ ...form, [key]: value } as AppSettings);
   };
 
+  const handleWhisperModelChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    if (!form) return;
+    setForm({ ...form, whisper_model: e.target.value } as AppSettings);
+  };
+
+  const handleHuggingFaceTokenChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!form) return;
+    setForm({ ...form, huggingface_token: e.target.value } as AppSettings);
+  };
+
+  const handleSpeakerSimilarityThresholdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!form) return;
+    setForm({ ...form, speaker_similarity: parseFloat(e.target.value) } as AppSettings);
+  };
+
+  const handleMinSpeakersChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!form) return;
+    setForm({ ...form, min_speakers: parseInt(e.target.value, 10) } as AppSettings);
+  };
+
+  const handleMaxSpeakersChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!form) return;
+    setForm({ ...form, max_speakers: parseInt(e.target.value, 10) } as AppSettings);
+  };
+
+  const handleLanguageChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    if (!form) return;
+    setForm({ ...form, language: e.target.value } as AppSettings);
+  };
+
+  const handleEmotionAnalysisEnabledChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!form) return;
+    setForm({ ...form, emotion_analysis_enabled: e.target.checked } as AppSettings);
+  };
+
   const handleApply = async () => {
     if (!form) return;
     setSaving(true);
@@ -91,6 +126,7 @@ export default function SettingsPage() {
         whisper_model: form.whisper_model,
         speaker_similarity: form.speaker_similarity,
         language: form.language,
+        emotion_analysis_enabled: form.emotion_analysis_enabled,
       });
       setSettings(updated);
       setForm(updated);
@@ -202,7 +238,7 @@ export default function SettingsPage() {
           max="1"
           step="0.05"
           value={form.speaker_similarity ?? 0.6}
-          onChange={(e) => handleChange('speaker_similarity', parseFloat(e.target.value))}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChange('speaker_similarity', parseFloat(e.target.value))}
           disabled={!form.allow_similarity_change}
           className={`w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-blue-500 disabled:bg-gray-100 ${!form.allow_similarity_change ? 'text-gray-700' : ''}`}
         />
@@ -224,7 +260,7 @@ export default function SettingsPage() {
           max="10"
           step="1"
           value={form.min_speakers ?? 2}
-          onChange={(e) => handleChange('min_speakers', parseInt(e.target.value, 10))}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChange('min_speakers', parseInt(e.target.value, 10))}
           className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-blue-500"
         />
       </div>
@@ -240,7 +276,7 @@ export default function SettingsPage() {
           max="20"
           step="1"
           value={form.max_speakers ?? 2}
-          onChange={(e) => handleChange('max_speakers', parseInt(e.target.value, 10))}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChange('max_speakers', parseInt(e.target.value, 10))}
           className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-blue-500"
         />
       </div>
@@ -250,7 +286,7 @@ export default function SettingsPage() {
         <label className="block text-sm font-medium text-gray-700">Default Language</label>
         <select
           value={form.language ?? 'ru'}
-          onChange={(e) => handleChange('language', e.target.value)}
+          onChange={(e: React.ChangeEvent<HTMLSelectElement>) => handleChange('language', e.target.value)}
           className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-blue-500"
         >
           {LANG_OPTIONS.map((l) => (
@@ -259,6 +295,30 @@ export default function SettingsPage() {
             </option>
           ))}
         </select>
+      </div>
+
+      {/* Emotion Analysis Toggle */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <label className="block text-sm font-medium text-gray-700">Enable Emotion Analysis</label>
+          <div className="relative inline-block w-12 align-middle select-none">
+            <input
+              type="checkbox"
+              name="emotion_analysis_enabled"
+              id="emotion_analysis_enabled"
+              checked={form.emotion_analysis_enabled ?? true}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleChange('emotion_analysis_enabled', e.target.checked)}
+              className="absolute block w-6 h-6 bg-white border-2 rounded-full appearance-none cursor-pointer checked:right-0 checked:border-blue-500 peer"
+            />
+            <label
+              htmlFor="emotion_analysis_enabled"
+              className="block h-6 overflow-hidden bg-gray-300 rounded-full cursor-pointer peer-checked:bg-blue-500"
+            ></label>
+          </div>
+        </div>
+        <p className="text-xs text-gray-500">
+          When enabled, audio segments will be analyzed for emotional tone and displayed in search results.
+        </p>
       </div>
 
       {/* Actions */}

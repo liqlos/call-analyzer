@@ -2,7 +2,7 @@ from fastapi import FastAPI, HTTPException, Query, Response, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any, Union, Set
 import os
 import json
@@ -22,6 +22,27 @@ import tempfile
 from pathlib import Path
 from typing import Optional, Tuple, List, Dict, Any
 from fastapi import status as http_status
+import io
+import re
+import sys
+import time
+import json
+import uuid
+import wave
+import pydub
+import logging
+import threading
+import tempfile
+import traceback
+import zipfile
+from pathlib import Path
+from datetime import datetime, timedelta
+from typing import Dict, List, Any, Optional, Tuple
+from queue import Queue
+from contextlib import contextmanager
+
+# Import reanalyze emotions functionality
+from reanalyze_emotions import reanalyze_all_transcriptions
 
 # Configure logging first thing
 import logging
@@ -388,7 +409,9 @@ def process_transcriptions():
                         'start_time': segment.get('start', 0.0),
                         'end_time': segment.get('end', 0.0),
                         'file_id': file_id,
-                        'speaker': segment.get('speaker', 'Unknown')
+                        'speaker': segment.get('speaker', 'Unknown'),
+                        'emotions': segment.get('emotions', {}),
+                        'dominant_emotion': segment.get('dominant_emotion')
                     })
                     file_mapping[file_id]['segments'].append(segment_id)
                     
@@ -600,6 +623,8 @@ class SearchResult(BaseModel):
     speaker: str  # speaker for the matched segment
     speakers: List[str]  # all speakers present in the call (deduplicated, canonical IDs)
     score: float
+    emotions: Dict[str, float] = Field(default_factory=dict)  # Emotion probabilities
+    dominant_emotion: Optional[str] = None  # Dominant emotion for the segment
 
 @app.on_event("startup")
 async def startup_event():
@@ -645,7 +670,7 @@ async def startup_event():
         logger.error(f"Startup failed: {str(e)}")
         raise
 
-def _do_rebuild_index():
+def _do_rebuild_index(reanalyze_emotions: bool = False):
     """Internal function to rebuild the index."""
     global index, file_mapping, segment_info
     
@@ -660,6 +685,27 @@ def _do_rebuild_index():
                 "last_update": datetime.utcnow(),
                 "error": None
             })
+        
+        # Reanalyze emotions if requested
+        if reanalyze_emotions:
+            logger.info("Starting emotion reanalysis before index rebuild...")
+            try:
+                with progress_lock:
+                    embedding_progress["status"] = "running - emotion reanalysis"
+                    embedding_progress["current_file"] = "Analyzing emotions in transcriptions"
+                
+                # Run the emotion reanalysis
+                processed, success = reanalyze_all_transcriptions()
+                
+                logger.info(f"Emotion reanalysis complete: {success}/{processed} files processed")
+                
+                with progress_lock:
+                    embedding_progress["status"] = "running - building index"
+                    embedding_progress["current_file"] = ""
+                
+            except Exception as e:
+                logger.error(f"Error during emotion reanalysis: {str(e)}", exc_info=True)
+                # Continue with index rebuild even if emotion analysis fails
         
         logger.info("Starting index rebuild in background...")
         success = load_transcriptions(force_rebuild=True)
@@ -685,15 +731,20 @@ def _do_rebuild_index():
     finally:
         with progress_lock:
             embedding_progress["is_processing"] = False
-            if embedding_progress["status"] == "running":
+            if embedding_progress["status"] == "running" or embedding_progress["status"] == "running - building index" or embedding_progress["status"] == "running - emotion reanalysis":
                 embedding_progress["status"] = "completed"
 
 @app.post("/api/rebuild-index", tags=["admin"])
-async def rebuild_index(force: bool = False):
+async def rebuild_index(force: bool = False, reanalyze_emotions: bool = False):
     """
     Trigger a rebuild of the search index in the background.
     
-    Returns immediately with a task ID that can be used to check status.
+    Args:
+        force: Force rebuild even if checksums haven't changed
+        reanalyze_emotions: If True, reprocess audio files to update emotion data before rebuilding index
+    
+    Returns:
+        Task ID that can be used to check status
     """
     with progress_lock:
         if embedding_progress["is_processing"]:
@@ -723,16 +774,18 @@ async def rebuild_index(force: bool = False):
             "error": None
         })
     
-    # Add the rebuild task to the queue
+    # Add the rebuild task to the queue with reanalyze_emotions flag
     task_queue.put({
-        "function": _do_rebuild_index,
+        "function": lambda: _do_rebuild_index(reanalyze_emotions=reanalyze_emotions),
         "task_id": task_id
     })
     
     return {
         "success": True,
         "status": "started",
-        "message": "Index rebuild started in background",
+        "message": "Index rebuild started in background" + (
+            " with emotion reanalysis" if reanalyze_emotions else ""
+        ),
         "task_id": task_id
     }
 
@@ -740,7 +793,8 @@ async def rebuild_index(force: bool = False):
 async def search(
     q: str = Query(..., min_length=1),
     k: int = Query(10, alias="limit"),
-    speaker: Optional[str] = Query(None, description="Filter results by speaker ID (canonical or alias)")
+    speaker: Optional[str] = Query(None, description="Filter results by speaker ID (canonical or alias)"),
+    emotion: Optional[str] = Query(None, description="Filter results by dominant emotion")
 ) -> List[SearchResult]:
     # 'k' is number of results (alias 'limit' for frontend)
     if not model or not index:
@@ -785,6 +839,10 @@ async def search(
             canonical_seg_speaker = sm.canonicalize(raw_seg_speaker) if sm else raw_seg_speaker
             # Speaker filter (compare canonical IDs)
             if canonical_filter and canonical_seg_speaker != canonical_filter:
+                continue
+            
+            # Emotion filter
+            if emotion and seg.get('dominant_emotion') != emotion:
                 continue
 
             file_id = seg.get('file_id') or seg.get('file_idx')  # backward compatibility
@@ -833,6 +891,14 @@ async def search(
                 else:
                     call_speaker_names.add(sid)
 
+            # Extract emotion data if available
+            emotions = {}
+            dominant_emotion = None
+            if 'emotions' in seg and isinstance(seg['emotions'], dict):
+                emotions = seg['emotions']
+            if 'dominant_emotion' in seg:
+                dominant_emotion = seg['dominant_emotion']
+                
             results.append(SearchResult(
                 text=seg['text'],
                 start_time=seg['start_time'],
@@ -840,7 +906,9 @@ async def search(
                 audio_file=(file_info.get('audio') or file_info.get('name') or file_info.get('file_name') or "unknown"),
                 speaker=matched_speaker_name,
                 speakers=sorted(call_speaker_names),
-                score=float(score)
+                score=float(score),
+                emotions=emotions,
+                dominant_emotion=dominant_emotion
             ))
         
         logger.info(f"Found {len(results)} results")

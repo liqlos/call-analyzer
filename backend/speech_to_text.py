@@ -18,8 +18,14 @@ import torchaudio.functional as F
 import time
 from datetime import datetime
 
+# Import database models
+from models import AppConfig, get_db
+
 # Import speaker manager
 from speaker_manager import get_speaker_manager, SpeakerManager
+
+# Import emotion analyzer
+from emotion_analyzer import get_emotion_analyzer, init_emotion_analyzer, EmotionAnalyzer, EmotionResult
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +116,8 @@ class SpeechToTextProcessor:
         min_speaker_similarity: float = 0.6,
         min_segment_duration: float = 0.5,
         min_speakers: int = 2,
-        max_speakers: int = 2
+        max_speakers: int = 2,
+        analyze_emotions: Optional[bool] = None
     ) -> Tuple[List[Dict], Dict]:
         """
         Transcribe audio file and perform speaker diarization if requested.
@@ -144,6 +151,11 @@ class SpeechToTextProcessor:
         # Filter out very short segments
         if min_segment_duration > 0:
             segments = [s for s in segments if s['end'] - s['start'] >= min_segment_duration]
+            
+        # Initialize emotion data placeholders
+        for segment in segments:
+            segment["emotions"] = {}
+            segment["dominant_emotion"] = "neutral"
         
         if diarize and segments and self.diarization_enabled:
             logger.info("Performing speaker diarization")
@@ -209,6 +221,43 @@ class SpeechToTextProcessor:
                             min_speaker_count=min_speakers
                         )
                         seg["speaker"] = speaker_id
+        
+        # Get app config to check if emotion analysis is enabled
+        if analyze_emotions is None:
+            db = next(get_db())
+            app_config = AppConfig.get_or_create(db)
+            analyze_emotions = app_config.emotion_analysis_enabled if app_config.emotion_analysis_enabled is not None else True
+        
+        # Perform emotion analysis if requested
+        if analyze_emotions:
+            try:
+                # Try to get or initialize emotion analyzer
+                try:
+                    emotion_analyzer = get_emotion_analyzer()
+                except RuntimeError:
+                    # Initialize if not done yet
+                    emotion_analyzer = init_emotion_analyzer(device=self.device)
+                
+                # Analyze emotions in segments
+                emotion_results = emotion_analyzer.analyze_audio_file(audio_path, segments)
+                
+                # Add emotion data to segments
+                for i, emotion_result in enumerate(emotion_results):
+                    if i < len(segments):
+                        segments[i]["emotions"] = emotion_result.emotions
+                        segments[i]["dominant_emotion"] = emotion_result.dominant_emotion
+                
+                # Calculate overall emotions
+                overall_emotions = emotion_analyzer.get_overall_emotion(emotion_results)
+                
+                # Add overall emotions to metadata
+                return segments, {
+                    "language": language, 
+                    "model": self.model_name,
+                    "overall_emotions": overall_emotions
+                }
+            except Exception as e:
+                logger.error(f"Error during emotion analysis: {e}")
             
         return segments, {"language": language, "model": self.model_name}
     

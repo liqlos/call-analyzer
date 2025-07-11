@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { MagnifyingGlassIcon, PlayIcon, PauseIcon } from '@heroicons/react/24/solid';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { MagnifyingGlassIcon, PlayIcon, PauseIcon, ExclamationCircleIcon } from '@heroicons/react/24/solid';
 import { listSpeakers, type Speaker } from '@/lib/api';
 import { useAudio } from '@/contexts/AudioContext';
 import { toast } from 'react-hot-toast';
-import { search, getAudioUrl } from '@/lib/api';
+import { search, getAudioUrl, getSettings } from '@/lib/api';
 
 interface SearchResult {
   text: string;
@@ -15,12 +15,44 @@ interface SearchResult {
   file_name: string; // transcription json (legacy)
   audio_file: string;
   score: number;
+  emotions?: Record<string, number>; // Emotion probabilities
+  dominant_emotion?: string; // The emotion with highest probability
 }
+
+// Helper function to get styles based on emotion
+const getEmotionStyles = (emotion: string): string => {
+  switch (emotion.toLowerCase()) {
+    case 'happy':
+      return 'bg-yellow-100 text-yellow-800';
+    case 'sad':
+      return 'bg-blue-100 text-blue-800';
+    case 'angry':
+      return 'bg-red-100 text-red-800';
+    case 'fearful':
+      return 'bg-purple-100 text-purple-800';
+    case 'surprise':
+      return 'bg-pink-100 text-pink-800';
+    default: // neutral or any other
+      return 'bg-gray-100 text-gray-800';
+  }
+};
 
 export default function SearchPage() {
   const [query, setQuery] = useState('');
   const [speakers, setSpeakers] = useState<Speaker[]>([]);
   const [selectedSpeaker, setSelectedSpeaker] = useState<string>('');
+  const [selectedEmotion, setSelectedEmotion] = useState<string>('');
+  const [emotionAnalysisEnabled, setEmotionAnalysisEnabled] = useState<boolean>(true);
+  
+  // List of available emotions for the dropdown
+  const emotions = [
+    { value: 'neutral', label: 'Neutral' },
+    { value: 'happy', label: 'Happy' },
+    { value: 'sad', label: 'Sad' },
+    { value: 'angry', label: 'Angry' },
+    { value: 'fearful', label: 'Fearful' },
+    { value: 'surprise', label: 'Surprise' }
+  ];
 
   // Helper to get display label for a speaker ID (prefers renamed metadata)
   const getSpeakerLabel = (idOrLabel: string): string => {
@@ -58,6 +90,7 @@ export default function SearchPage() {
         q: searchQuery,
         limit: 50,
         speaker: selectedSpeaker || undefined,
+        emotion: selectedEmotion || undefined,
       });
       
       if (!searchResponse.success) {
@@ -75,12 +108,22 @@ export default function SearchPage() {
     }
   }, [selectedSpeaker]);
 
-  // Load speaker list on mount
+  // Load speaker list and settings on mount
   useEffect(() => {
     (async () => {
       try {
         const list = await listSpeakers();
         setSpeakers(list);
+        
+        // Load emotion analysis setting
+        try {
+          const settings = await getSettings();
+          setEmotionAnalysisEnabled(settings.emotion_analysis_enabled ?? true);
+        } catch (err) {
+          console.error('Failed to fetch settings', err);
+          // Default to enabled if settings can't be loaded
+          setEmotionAnalysisEnabled(true);
+        }
       } catch (err) {
         console.error('Failed to fetch speakers', err);
       }
@@ -92,7 +135,7 @@ export default function SearchPage() {
     if (query.trim()) {
       performSearch(query);
     }
-  }, [selectedSpeaker]);
+  }, [selectedSpeaker, selectedEmotion]);
 
   // Debounced search
   const debouncedSearch = useCallback((searchQuery: string) => {
@@ -115,20 +158,21 @@ export default function SearchPage() {
     };
   }, []);
 
-  const handleSearch = (e: React.FormEvent) => {
+  const handleSearch = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (query.trim()) {
       performSearch(query);
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && query.trim()) {
       performSearch(query);
     }
   };
 
-  const handleQueryChange = (newQuery: string) => {
+  const handleQueryChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const newQuery = e.target.value;
     setQuery(newQuery);
     if (newQuery.trim()) {
       debouncedSearch(newQuery);
@@ -164,18 +208,38 @@ export default function SearchPage() {
           <h1 className="text-3xl font-bold text-gray-900 mb-8">Search Audio Transcriptions</h1>
           
           <form onSubmit={handleSearch} className="mb-8">
-            <div className="mb-4 flex gap-4 items-center">
-              <label htmlFor="speaker" className="text-sm font-medium text-gray-700">Speaker:</label>
-              <select
-                id="speaker"
-                value={selectedSpeaker}
-                onChange={(e) => setSelectedSpeaker(e.target.value)}
-                className="block w-60 py-2 px-3 border border-gray-300 bg-white rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
-                <option value="">All speakers</option>
-                {speakers.map((sp) => (
-                  <option key={sp.id} value={sp.id}>{(typeof sp.metadata?.name === 'string' && sp.metadata.name) || sp.name || 'Unnamed'}</option>
-                ))}
-              </select>
+            <div className="mb-4 flex flex-wrap gap-4 items-center">
+              <div className="flex gap-2 items-center">
+                <label htmlFor="speaker" className="text-sm font-medium text-gray-700">Speaker:</label>
+                <select
+                  id="speaker"
+                  value={selectedSpeaker}
+                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setSelectedSpeaker(e.target.value)}
+                  className="block w-60 py-2 px-3 border border-gray-300 bg-white rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                >
+                  <option value="">All speakers</option>
+                  {speakers.map((sp: Speaker) => (
+                    <option key={sp.id} value={sp.id}>{(typeof sp.metadata?.name === 'string' && sp.metadata.name) || sp.name || 'Unnamed'}</option>
+                  ))}
+                </select>
+              </div>
+              
+              {emotionAnalysisEnabled && (
+                <div className="flex gap-2 items-center">
+                  <label htmlFor="emotion" className="text-sm font-medium text-gray-700">Emotion:</label>
+                  <select
+                    id="emotion"
+                    value={selectedEmotion}
+                    onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setSelectedEmotion(e.target.value)}
+                    className="block w-40 py-2 px-3 border border-gray-300 bg-white rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                  >
+                    <option value="">All emotions</option>
+                    {emotions.map((emotion) => (
+                      <option key={emotion.value} value={emotion.value}>{emotion.label}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
             <div className="relative rounded-md shadow-sm">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -184,7 +248,7 @@ export default function SearchPage() {
               <input
                 type="text"
                 value={query}
-                onChange={(e) => handleQueryChange(e.target.value)}
+                onChange={handleQueryChange}
                 onKeyDown={handleKeyDown}
                 className="focus:ring-blue-500 focus:border-blue-500 block w-full pl-10 pr-12 py-4 sm:text-sm border-gray-300 rounded-md border"
                 placeholder="Search in transcriptions..."
@@ -240,10 +304,42 @@ export default function SearchPage() {
                               <p className="text-sm text-gray-700 mt-2">
                                 {result.text}
                               </p>
+                              {emotionAnalysisEnabled ? (
+                                result.emotions && Object.keys(result.emotions).length > 0 && (
+                                  <div className="mt-2">
+                                    <div className="flex flex-wrap gap-1">
+                                      {Object.entries(result.emotions || {})
+                                        .sort((a: [string, unknown], b: [string, unknown]) => Number(b[1]) - Number(a[1]))
+                                        .map(([emotion, probability]) => (
+                                          <div 
+                                            key={emotion} 
+                                            className={`text-xs px-2 py-1 rounded-full ${getEmotionStyles(emotion)}`}
+                                            title={`${emotion}: ${Math.round(Number(probability) * 100)}%`}
+                                          >
+                                            {emotion}: {(Number(probability) * 100).toFixed(1)}%
+                                          </div>
+                                        ))
+                                      }
+                                    </div>
+                                  </div>
+                                )
+                              ) : (
+                                <div className="mt-2 flex items-center text-xs text-gray-500">
+                                  <ExclamationCircleIcon className="h-4 w-4 mr-1" />
+                                  Emotion recognition disabled
+                                </div>
+                              )}
                               <div className="mt-2 flex justify-between items-center">
-                                <span className="px-2 py-1 text-xs font-medium bg-green-100 text-green-800 rounded-full">
-                                  {Math.round(result.score * 100)}% match
-                                </span>
+                                <div className="flex items-center space-x-2">
+                                  <span className="px-2 py-1 text-xs font-medium bg-green-100 text-green-800 rounded-full">
+                                    {Math.round(result.score * 100)}% match
+                                  </span>
+                                  {emotionAnalysisEnabled && result.dominant_emotion && (
+                                    <span className={`px-2 py-1 text-xs font-medium rounded-full ${getEmotionStyles(result.dominant_emotion)}`}>
+                                      {result.dominant_emotion}
+                                    </span>
+                                  )}
+                                </div>
                                 <button
                                   onClick={() => handlePlayPause(result, index)}
                                   className={`p-2 rounded-full ${

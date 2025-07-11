@@ -4,6 +4,7 @@ interface SearchParams {
   q: string;
   limit?: number;
   speaker?: string;  // optional speaker filter
+  emotion?: string;  // optional emotion filter
   [key: string]: string | number | boolean | undefined;
 }
 
@@ -17,6 +18,8 @@ interface SearchResult {
   file_name: string;      // transcription json (legacy)
   audio_file: string;     // original audio file path or name
   score: number;
+  emotions?: Record<string, number>;  // Emotion probabilities (e.g. {"happy": 0.7, "neutral": 0.2})
+  dominant_emotion?: string;  // The emotion with the highest probability
 }
 
 interface SearchResponse {
@@ -208,9 +211,13 @@ export async function getTaskStatus(taskId: string) {
   }
 }
 
-export async function rebuildIndex(): Promise<RebuildIndexResponse> {
+export async function rebuildIndex(reanalyzeEmotions: boolean = true): Promise<RebuildIndexResponse> {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/rebuild-index`, {
+    // Build URL with query parameters
+    const url = new URL(`${API_BASE_URL}/api/rebuild-index`);
+    url.searchParams.append('reanalyze_emotions', reanalyzeEmotions.toString());
+    
+    const response = await fetch(url.toString(), {
       method: 'POST',
     });
 
@@ -336,6 +343,7 @@ export interface AppSettings {
   speaker_similarity: number | null;
   min_speakers: number | null;
   max_speakers: number | null;
+  emotion_analysis_enabled: boolean;
   allow_model_change: boolean;
   allow_similarity_change: boolean;
 }
@@ -347,6 +355,7 @@ export interface UpdateSettingsPayload {
   speaker_similarity?: number | null;
   min_speakers?: number | null;
   max_speakers?: number | null;
+  emotion_analysis_enabled?: boolean;
 }
 
 export async function getSettings(): Promise<AppSettings> {
