@@ -149,11 +149,12 @@ X-API-Key: your-api-key-here
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET`  | `/api/audio/speakers` | List all speakers |
-| `POST` | `/api/audio/speakers` | Create a new speaker |
-| `GET`  | `/api/audio/speakers/{speaker_id}` | Get speaker details |
-| `PUT`  | `/api/audio/speakers/{speaker_id}` | Update speaker information |
-| `DELETE` | `/api/audio/speakers/{speaker_id}` | Delete a speaker |
+| `GET`  | `/api/speakers` | List all speakers |
+| `POST` | `/api/speakers` | Create a new speaker |
+| `GET`  | `/api/speakers/{speaker_id}` | Get speaker details |
+| `PUT`  | `/api/speakers/{speaker_id}` | Update speaker information |
+| `DELETE` | `/api/speakers/{speaker_id}` | Delete a speaker |
+| `POST` | `/api/speakers/recompute` | Recompute global speaker clusters |
 
 #### Search
 
@@ -193,7 +194,7 @@ Content-Type: multipart/form-data
 X-API-Key: your-api-key-here
 
 {
-  "files": [audio_file1.mp3, audio_file2.wav, ...],
+  "files": [audio_file1.mp3, audio_file2.wav, ...], // Up to 5000 files supported
   "language": "ru"
 }
 ```

@@ -140,15 +140,33 @@ components:
         file_name:
           type: string
           description: Name of the source audio file
+        audio_file:
+          type: string
+          description: Path to the source audio file
         speaker:
           type: string
           description: Identified speaker (if available)
+        speakers:
+          type: array
+          items:
+            type: string
+          description: List of all speakers in the conversation
         score:
           type: number
           format: float
           minimum: 0
           maximum: 1
           description: Search relevance score (higher is better)
+        emotions:
+          type: object
+          additionalProperties:
+            type: number
+            format: float
+          description: Emotion probabilities for the segment
+        dominant_emotion:
+          type: string
+          nullable: true
+          description: The most dominant emotion in the segment
 
 paths:
   /api/audio/upload:
@@ -186,6 +204,8 @@ paths:
               properties:
                 files:
                   type: array
+                  maxItems: 5000
+                  description: Up to 5000 audio files can be uploaded in a single request
                   items:
                     type: string
                     format: binary
@@ -384,6 +404,34 @@ paths:
                 $ref: '#/components/schemas/Speaker'
         '404':
           description: Speaker not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      security:
+        - ApiKeyAuth: []
+        
+  /api/speakers/recompute:
+    post:
+      tags: [speakers]
+      summary: Recompute global speaker clusters
+      description: |
+        Re-analyze all stored speaker embeddings and recompute global speaker clusters.
+        This performs hierarchical merging of speakers using similarity thresholds.
+      responses:
+        '200':
+          description: Speaker clustering initiated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task_id:
+                    type: string
+                    format: uuid
+                    description: ID to track recompute status
+        '500':
+          description: Internal server error
           content:
             application/json:
               schema:
