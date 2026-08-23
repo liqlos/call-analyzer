@@ -9,6 +9,17 @@ venv/
 data/
 cache/
 
+# Local audio files
+*.wav
+*.mp3
+*.ogg
+*.m4a
+*.flac
+
+# Tests (dev-only, kept out of the production image)
+tests/
+test_*.py
+
 # Local env and secrets
 .env
 
@@ -17,6 +28,6 @@ cache/
 .idea/
 .vscode/
 
-# Tests and tooling
+# Tooling output
 htmlcov/
 coverage/

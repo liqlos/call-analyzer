@@ -1,6 +1,7 @@
 import json
 import logging
 import shutil
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -67,6 +68,8 @@ class SpeakerManager:
         self.embeddings: Dict[str, np.ndarray] = {}  # speaker_id -> average embedding
         self.embedding_matrix: Optional[np.ndarray] = None
         self.speaker_ids: List[str] = []
+        # Guards speakers/embeddings/FAISS index against concurrent task threads
+        self._lock = threading.RLock()
         
         # Create data directory if it doesn't exist
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -254,26 +257,27 @@ class SpeakerManager:
         Returns:
             True if successful, False if speaker not found
         """
-        if speaker_id not in self.speakers:
-            return False
-            
-        # Convert to numpy array if needed
-        if isinstance(embedding, list):
-            embedding = np.array(embedding, dtype=np.float32)
-            
-        # Ensure the embedding is normalized
-        embedding = embedding / np.linalg.norm(embedding)
-        
-        speaker = self.speakers[speaker_id]
-        speaker.add_embedding(embedding.tolist())  # Store as list for JSON serialization
-        
-        # Update the speaker's average embedding
-        avg_embedding = speaker.get_average_embedding()
-        if avg_embedding is not None:
-            self.embeddings[speaker_id] = avg_embedding
-            self._update_embedding_matrix()
-        
-        self._save_speakers()
+        with self._lock:
+            if speaker_id not in self.speakers:
+                return False
+
+            # Convert to numpy array if needed
+            if isinstance(embedding, list):
+                embedding = np.array(embedding, dtype=np.float32)
+
+            # Ensure the embedding is normalized
+            embedding = embedding / np.linalg.norm(embedding)
+
+            speaker = self.speakers[speaker_id]
+            speaker.add_embedding(embedding.tolist())  # Store as list for JSON serialization
+
+            # Update the speaker's average embedding
+            avg_embedding = speaker.get_average_embedding()
+            if avg_embedding is not None:
+                self.embeddings[speaker_id] = avg_embedding
+                self._update_embedding_matrix()
+
+            self._save_speakers()
         return True
         
     def get_speaker_embeddings(self, speaker_id: str) -> List[np.ndarray]:
@@ -314,21 +318,22 @@ class SpeakerManager:
         # Normalize the query embedding
         faiss.normalize_L2(embedding)
         
-        # Search for similar speakers
-        k = min(k, len(self.speaker_ids))
-        distances, indices = self.faiss_index.search(embedding, k=k)
-        
-        # Convert distances to similarities and filter by min_similarity
-        results = []
-        for i in range(k):
-            if indices[0][i] == -1:  # No more results
-                break
-                
-            score = 1.0 - distances[0][i]  # Convert L2 distance to similarity
-            if score >= min_similarity and indices[0][i] < len(self.speaker_ids):
-                speaker_id = self.speaker_ids[indices[0][i]]
-                results.append((speaker_id, float(score)))
-                
+        # Search for similar speakers (lock: index may be rebuilt concurrently)
+        with self._lock:
+            k = min(k, len(self.speaker_ids))
+            distances, indices = self.faiss_index.search(embedding, k=k)
+
+            # Filter by min_similarity
+            results = []
+            for i in range(k):
+                if indices[0][i] == -1:  # No more results
+                    break
+
+                score = float(distances[0][i])  # Inner product on normalized vectors == cosine similarity
+                if score >= min_similarity and indices[0][i] < len(self.speaker_ids):
+                    speaker_id = self.speaker_ids[indices[0][i]]
+                    results.append((speaker_id, float(score)))
+
         return results
     
     def identify_speaker(self, embedding: np.ndarray, threshold: float = 0.7) -> Tuple[Optional[str], float]:
@@ -352,17 +357,19 @@ class SpeakerManager:
         # Normalize the embedding
         faiss.normalize_L2(embedding)
         
-        # Search for similar speakers
-        distances, indices = self.faiss_index.search(embedding, k=1)
+        # Search for similar speakers (lock: index may be rebuilt concurrently)
+        with self._lock:
+            distances, indices = self.faiss_index.search(embedding, k=1)
+
+            if indices[0][0] == -1:  # No match found
+                return None, 0.0
+
+            best_score = float(distances[0][0])  # Inner product on normalized vectors == cosine similarity
+            best_idx = indices[0][0]
+            matched_id = self.speaker_ids[best_idx] if best_idx < len(self.speaker_ids) else None
         
-        if indices[0][0] == -1:  # No match found
-            return None, 0.0
-            
-        best_score = 1.0 - distances[0][0]  # Convert L2 distance to similarity
-        best_idx = indices[0][0]
-        
-        if best_score >= threshold and best_idx < len(self.speaker_ids):
-            return self.speaker_ids[best_idx], float(best_score)
+        if best_score >= threshold and matched_id is not None:
+            return matched_id, float(best_score)
             
         return None, 0.0
         

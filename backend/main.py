@@ -195,10 +195,10 @@ def create_app():
         
         try:
             # Ensure all required directories exist with proper permissions
-            os.makedirs(UPLOAD_DIR, mode=0o777, exist_ok=True)
-            os.makedirs(AUDIO_DIR, mode=0o777, exist_ok=True)
-            os.makedirs(TRANSCRIPTION_DIR, mode=0o777, exist_ok=True)
-            os.makedirs(INDEX_DIR, mode=0o777, exist_ok=True)
+            os.makedirs(UPLOAD_DIR, mode=0o755, exist_ok=True)
+            os.makedirs(AUDIO_DIR, mode=0o755, exist_ok=True)
+            os.makedirs(TRANSCRIPTION_DIR, mode=0o755, exist_ok=True)
+            os.makedirs(INDEX_DIR, mode=0o755, exist_ok=True)
             
             # Initialize task manager (uses same model as env)
             from tasks import init_task_manager
@@ -231,8 +231,8 @@ app = create_app()
 # Enable CORS with minimal settings for API-only service
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, replace with specific origins
-    allow_credentials=True,
+    allow_origins=["*"],  # In production, restrict to your frontend origin
+    allow_credentials=False,  # wildcard origin cannot be combined with credentials
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["Content-Range", "Content-Length", "Content-Type"],
@@ -282,7 +282,7 @@ def get_file_checksum(file_path: str) -> str:
 def get_transcription_files() -> List[Dict[str, Any]]:
     """Get list of transcription files with their checksums."""
     transcription_files = []
-    for file_path in glob.glob('data/audio_processing/**/*.json', recursive=True):
+    for file_path in glob.glob(str(TRANSCRIPTION_DIR / "**" / "*.json"), recursive=True):
         try:
             checksum = get_file_checksum(file_path)
             transcription_files.append({
@@ -470,6 +470,7 @@ def build_faiss_index() -> bool:
         batch_size = 8  # was 32
         embeddings = []
         processed = 0
+        embedding_dim = None
         
         for i in range(0, len(segment_info), batch_size):
             batch = [seg['text'] for seg in segment_info[i:i+batch_size]]
@@ -493,13 +494,18 @@ def build_faiss_index() -> bool:
                         batch_embeddings = batch_embeddings.cpu()
                     # Convert to numpy if it's a tensor
                     batch_embeddings = batch_embeddings.numpy()
-                # If it's already a numpy array, use it as is
                 elif not isinstance(batch_embeddings, np.ndarray):
                     error_msg = f"Unexpected embedding type: {type(batch_embeddings)}"
                     logger.error(error_msg)
+                    if embedding_dim is not None:
+                        embeddings.append(np.zeros((len(batch), embedding_dim), dtype='float32'))
+                        processed += len(batch)
+                        update_progress(processed, total_segments, current_file)
                     continue
                 
                 # Store batch embeddings
+                if embedding_dim is None:
+                    embedding_dim = batch_embeddings.shape[1]
                 embeddings.append(batch_embeddings)
 
                 # Update progress for every processed segment to give smoother UI feedback
@@ -513,7 +519,13 @@ def build_faiss_index() -> bool:
                     
             except Exception as e:
                 logger.error(f"Error processing batch starting at index {i}: {str(e)}")
-                continue
+                # Keep vector positions aligned with segment_info: pad the failed
+                # batch with zero vectors so index i still maps to segment i.
+                if embedding_dim is not None:
+                    failed_count = len(segment_info[i:i + batch_size])
+                    embeddings.append(np.zeros((failed_count, embedding_dim), dtype='float32'))
+                    processed += failed_count
+                    update_progress(processed, total_segments, current_file)
         
         if not embeddings:
             error_msg = "No embeddings were generated"
@@ -527,7 +539,13 @@ def build_faiss_index() -> bool:
         
         try:
             embeddings = np.concatenate(embeddings, axis=0)
-            
+
+            if len(embeddings) != total_segments:
+                error_msg = f"Embedding count mismatch: got {len(embeddings)}, expected {total_segments}"
+                logger.error(error_msg)
+                update_progress(0, total_segments, error_msg)
+                return False
+
             # Create FAISS index
             dimension = embeddings.shape[1]
             logger.info(f"Creating FAISS index with dimension {dimension}...")
@@ -747,8 +765,11 @@ async def rebuild_index(force: bool = False):
     }
 
 @app.get("/api/search")
-async def search(q: str = Query(..., min_length=1), k: int = Query(10, alias="limit")) -> List[SearchResult]:
-    # 'k' is number of results (alias 'limit' for frontend)
+def search(q: str = Query(..., min_length=1), k: int = Query(10, alias="limit", ge=1, le=100)) -> List[SearchResult]:
+    # 'k' is number of results (alias 'limit' for frontend).
+    # Sync on purpose: encoding + FAISS search block for seconds and would
+    # stall the event loop if run on a worker coroutine (FastAPI offloads
+    # sync handlers to a thread pool).
     if not model or not index:
         raise HTTPException(
             status_code=503, 
@@ -878,13 +899,20 @@ def parse_range_header(range_header: Optional[str], file_size: int) -> Tuple[int
         range_type, range_spec = range_header.split('=')
         if range_type.strip().lower() != 'bytes':
             return 0, file_size - 1
-            
+
         start_str, end_str = range_spec.split('-')
-        start_byte = int(start_str) if start_str else 0
-        end_byte = int(end_str) if end_str else file_size - 1
-        
-        # Ensure the range is within file bounds
-        end_byte = min(end_byte, file_size - 1)
+        if start_str:
+            start_byte = int(start_str)
+            end_byte = int(end_str) if end_str else file_size - 1
+        else:
+            # Suffix range: "bytes=-N" requests the last N bytes
+            suffix_length = int(end_str) if end_str else 0
+            start_byte = max(0, file_size - suffix_length)
+            end_byte = file_size - 1
+
+        # Ensure the range is valid and within file bounds
+        start_byte = max(0, min(start_byte, file_size - 1))
+        end_byte = min(max(end_byte, start_byte), file_size - 1)
         return start_byte, end_byte
     except Exception as e:
         logger.warning(f"Invalid range header '{range_header}': {str(e)}")
@@ -912,12 +940,15 @@ async def get_audio(
     # Try to find the audio file using different patterns
     audio_path = find_audio_file(file_name)
     
-    # If not found, try to find it in the file mapping
+    # If not found, try to find it in the file mapping (original upload name)
     if not audio_path or not os.path.exists(audio_path):
-        for file_info in file_mapping:
-            if file_info['file_name'] == file_name:
-                audio_path = file_info['audio_path']
-                break
+        for file_info in file_mapping.values():
+            candidate = os.path.basename(file_info.get('audio') or '')
+            if candidate == file_name:
+                mapped_path = safe_path_join(UPLOAD_DIR, candidate)
+                if os.path.exists(mapped_path):
+                    audio_path = mapped_path
+                    break
     
     if not audio_path or not os.path.exists(audio_path):
         logger.warning(f"Audio file not found (tried multiple patterns): {file_name}")
@@ -956,7 +987,7 @@ async def get_audio(
             "Content-Length": str(content_length),
             "Content-Type": "audio/mpeg",
             "Accept-Ranges": "bytes",
-            "Content-Disposition": f"inline; filename={os.path.basename(audio_path)}",
+            "Content-Disposition": f"inline; filename=\"{os.path.basename(audio_path)}\"",
             "X-Content-Duration": str((file_size / 32000))  # Estimated duration in seconds
         }
         
@@ -1150,14 +1181,17 @@ async def clean_data():
             p.mkdir(parents=True, exist_ok=True)
 
     # Remove database records of processed files so model change can be allowed
+    db_session = None
     try:
         from models import ProcessedFile, SessionLocal  # local import to avoid circular
         db_session = SessionLocal()
         db_session.query(ProcessedFile).delete()
         db_session.commit()
-        db_session.close()
     except Exception as e:
         logger.error("Failed to clear ProcessedFile table during clean_data: %s", e)
+    finally:
+        if db_session is not None:
+            db_session.close()
 
     # Reset progress dict
     with progress_lock:

@@ -170,8 +170,7 @@ RUN set -e; \
 RUN groupadd -r appuser && useradd -r -g appuser appuser \
     && mkdir -p /app /data /app/static /app/data \
     && chown -R appuser:appuser /app /data \
-    && chmod -R 755 /app \
-    && chmod -R 777 /data
+    && chmod -R 755 /app /data
 
 # Create application directories with correct permissions
 RUN mkdir -p /app/data/uploads /app/data/indices /app/data/huggingface /app/cache \
@@ -203,29 +202,17 @@ COPY --from=builder --chown=appuser:appuser /usr/local/bin/uvicorn /usr/local/bi
 # Switch to non-root user
 USER appuser
 
-# Create necessary directories for the application
-RUN mkdir -p /app/static /app/tests
-
-# Set ownership and permissions for all directories
-RUN chown -R appuser:appuser /app && \
-    chmod -R 755 /app/static
-
-# Copy application code (exclude audio files and tests)
+# Copy application code (audio files and tests are excluded via .dockerignore)
 COPY --chown=appuser:appuser . .
-
-# Remove any audio files that might have been copied (they'll be mounted as volumes)
-
 
 # Ensure static directory exists and has correct permissions
 RUN mkdir -p /app/static && \
-    chown -R appuser:appuser /app/static && \
     chmod -R 755 /app/static
 
 # Expose the port the app runs on
 EXPOSE 8000
 
 # Create a volume for persistent data
-VOLUME ["/data"]
 
 # Command to run the application
 # Log level can be adjusted via the LOG_LEVEL environment variable (see .env.example)

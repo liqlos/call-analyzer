@@ -19,6 +19,7 @@ from speech_to_text import SpeechToTextProcessor
 
 # Database imports
 from sqlalchemy import create_engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 logger = logging.getLogger(__name__)
@@ -373,7 +374,10 @@ class TaskManager:
         # Initialize database
         # Use same persistent database as models.py
         self.db_url = os.getenv("DATABASE_URL", f"sqlite:///{Path(os.getenv('DATA_DIR', 'data')) / 'call_analyzer.db'}")
-        self.engine = create_engine(self.db_url)
+        self.engine = create_engine(
+            self.db_url,
+            connect_args={"check_same_thread": False} if self.db_url.startswith("sqlite") else {}
+        )
         self.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
         
         # Create tables if they don't exist
@@ -724,9 +728,22 @@ class TaskManager:
                             TaskStatus.COMPLETED,
                             result=result
                         )
-                        
+
                         logger.info(f"Processed file {filename} in task {task_id}")
-                        
+
+                    except IntegrityError:
+                        # Another task thread committed the same file hash
+                        # between our duplicate check and this insert: treat as
+                        # a completed duplicate instead of failing the file.
+                        db.rollback()
+                        logger.info(f"File {filename} was processed concurrently, marking as duplicate")
+                        self.update_file_status(task_id,
+                            filename,
+                            TaskStatus.COMPLETED,
+                            result={"duplicate": True}
+                        )
+                        continue
+
                     except Exception as e:
                         db.rollback()
                         error_msg = f"Error processing file {filename}: {str(e)}"

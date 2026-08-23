@@ -20,8 +20,11 @@ router = APIRouter(prefix="/api/audio", tags=["audio"])
 logger = logging.getLogger(__name__)
 
 # File upload configuration
-UPLOAD_FOLDER = os.getenv("UPLOAD_FOLDER", "uploads")
+UPLOAD_FOLDER = os.getenv("UPLOAD_FOLDER") or os.path.join(os.getenv("DATA_DIR", "data"), "uploads")
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+# Accepted audio container/codec extensions
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac", ".wma", ".opus"}
 
 class UploadResponse(BaseModel):
     task_id: str
@@ -86,13 +89,26 @@ async def upload_batch_audio(
         
         for file in files:
             try:
+                # Sanitize the filename: strip any directory components and
+                # restrict to known audio extensions (prevents path traversal
+                # and arbitrary file writes).
+                original_name = os.path.basename(file.filename.replace("\\", "/"))
+                ext = os.path.splitext(original_name)[1].lower()
+                if not original_name or ext not in AUDIO_EXTENSIONS:
+                    saved_files.append({
+                        "filename": file.filename,
+                        "error": f"Unsupported file type: {ext or 'none'}",
+                        "status": "error"
+                    })
+                    continue
+
                 # Save the file
-                file_path = os.path.join(UPLOAD_FOLDER, file.filename)
+                file_path = os.path.join(UPLOAD_FOLDER, original_name)
                 
                 # Check if file already exists
                 if os.path.exists(file_path):
                     # Generate a unique filename if file exists
-                    base, ext = os.path.splitext(file.filename)
+                    base, ext = os.path.splitext(original_name)
                     counter = 1
                     while os.path.exists(file_path):
                         new_filename = f"{base}_{counter}{ext}"
@@ -111,7 +127,7 @@ async def upload_batch_audio(
                     "filename": os.path.basename(file_path),
                     "path": file_path,
                     "size": os.path.getsize(file_path),
-                    "status": "success" if is_duplicate else "success",
+                    "status": "success",
                     "duplicate": is_duplicate
                 })
                 
@@ -138,11 +154,10 @@ async def upload_batch_audio(
             status_message = "No new files to process (all files were duplicates)"
         
         return {
-            "success": True,
             "task_id": task_id,
             "status": task.status.value,
             "message": status_message,
-            "processed_files": saved_files
+            "files": saved_files
         }
         
     except HTTPException:
@@ -330,9 +345,7 @@ async def list_tasks(
             task_data["files"] = [{
                 "filename": f.filename,
                 "status": f.status.value,
-                "details": f.details,
-                "started_at": f.started_at,
-                "completed_at": f.completed_at,
+                "progress": f.progress,
                 "error": f.error
             } for f in task.files]
             
