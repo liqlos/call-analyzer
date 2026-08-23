@@ -1,30 +1,39 @@
-from fastapi import FastAPI, HTTPException, Query, Response, Request, UploadFile, File, Form, Depends
-from fastapi.responses import FileResponse, JSONResponse
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-from typing import List, Optional, Dict, Any, Union
-import os
-import json
-import numpy as np
-from transformers import AutoTokenizer, AutoModel
-import torch
-import torch.nn.functional as F
-import faiss
 import glob
-import time
-import logging
 import hashlib
-import pickle
-import shutil
-import zipfile
-import tempfile
-from pathlib import Path
-from typing import Optional, Tuple, List, Dict, Any
-from fastapi import status as http_status
+import json
 
 # Configure logging first thing
 import logging
+import os
+import pickle
+import shutil
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import faiss
+import numpy as np
+import torch
+import torch.nn.functional as F
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
+from fastapi import status as http_status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from transformers import AutoModel, AutoTokenizer
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 logger.info("Starting application initialization...")
@@ -61,7 +70,10 @@ def _get_startup_whisper_model() -> str:
 
     # 2) Otherwise fall back to whatever is stored in DB
     try:
-        from models import SessionLocal, AppConfig  # local import to avoid early SQLAlchemy initialization issues
+        from models import (  # local import to avoid early SQLAlchemy initialization issues
+            AppConfig,
+            SessionLocal,
+        )
         with SessionLocal() as db:
             cfg = AppConfig.get_config(db)
             if cfg and cfg.whisper_model:
@@ -81,7 +93,7 @@ def _get_startup_whisper_model() -> str:
 model_name_env = _get_startup_whisper_model()
 logger.info(f"Initializing task manager with Whisper '{model_name_env}' model...")
 try:
-    from task_manager import init_task_manager, get_task_manager
+    from task_manager import init_task_manager
     init_task_manager(
         output_dir=str(TRANSCRIPTION_DIR),
         model_name=model_name_env
@@ -94,7 +106,7 @@ except Exception as e:
 # Import speaker management
 logger.info("Initializing speaker manager...")
 try:
-    from speaker_manager import init_speaker_manager, get_speaker_manager
+    from speaker_manager import init_speaker_manager
     logger.info("Speaker manager imports successful")
 except Exception as e:
     logger.error(f"Failed to import speaker manager: {e}")
@@ -164,6 +176,7 @@ def create_app():
     )
     
     # Include configuration router (settings)
+    from api.routers import config
     app.include_router(config.router)
     
     # Health check endpoint
@@ -973,16 +986,14 @@ async def get_audio(
     raise HTTPException(status_code=404, detail=f"Audio file not found: {file_name}")
 
 # Additional imports
-import threading
-import uuid
-import re
-import logging
-import time
-from datetime import datetime, timedelta
-import os
 import json
+import logging
+import os
 import shutil
-import traceback
+import threading
+import time
+import uuid
+from datetime import datetime
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -1117,8 +1128,8 @@ async def get_status():
 # Admin utilities
 # ---------------------------------------------------------------------------
 
-from pathlib import Path
 import shutil
+from pathlib import Path
 
 
 @app.post("/api/clean-data", tags=["admin"])
@@ -1140,7 +1151,7 @@ async def clean_data():
 
     # Remove database records of processed files so model change can be allowed
     try:
-        from models import SessionLocal, ProcessedFile  # local import to avoid circular
+        from models import ProcessedFile, SessionLocal  # local import to avoid circular
         db_session = SessionLocal()
         db_session.query(ProcessedFile).delete()
         db_session.commit()

@@ -1,23 +1,19 @@
-from fastapi import APIRouter, HTTPException, UploadFile, File, Query, Depends, status
-from fastapi.responses import JSONResponse
-import logging
-import os
-from typing import List, Optional, Dict, Any
 import glob
 import json
-import numpy as np
-from pathlib import Path
+import logging
+import os
 import shutil
-from datetime import datetime, timedelta
-import time
-import uuid
+from pathlib import Path
+from typing import List, Optional
 
+import numpy as np
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from models import ProcessedFile, get_db
-from sqlalchemy.orm import Session
-from tasks import AudioProcessingTask, TaskStatus
-from task_manager import get_task_manager
-from speaker_manager import get_speaker_manager
 from pydantic import BaseModel
+from speaker_manager import get_speaker_manager
+from sqlalchemy.orm import Session
+from task_manager import get_task_manager
+from tasks import TaskStatus
 
 # Initialize router and logger
 router = APIRouter(prefix="/api/audio", tags=["audio"])

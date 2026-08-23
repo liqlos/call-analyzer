@@ -1,0 +1,8 @@
+# Minimal, high-signal lint: syntax errors, undefined names,
+# unused imports, import sorting. Kept permissive on purpose —
+# this is a cleanup gate, not a style enforcement tool.
+line-length = 120
+target-version = "py310"
+
+[lint]
+select = ["E9", "F63", "F7", "F82", "F401", "I"]

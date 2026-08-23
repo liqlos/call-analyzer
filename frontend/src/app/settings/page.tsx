@@ -40,7 +40,7 @@ const LANG_OPTIONS = [
 ];
 
 export default function SettingsPage() {
-  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [, setSettings] = useState<AppSettings | null>(null);
   const [form, setForm] = useState<AppSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);

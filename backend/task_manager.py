@@ -2,13 +2,19 @@
 Module for managing the global task manager instance.
 This helps avoid circular imports by centralizing the task manager instance.
 """
+import logging
 from typing import Optional
+
 from tasks import (
     TaskManager,
-    init_task_manager as _tasks_init_task_manager,
+)
+from tasks import (
     get_task_manager as _tasks_get_task_manager,
 )
-import logging
+from tasks import (
+    init_task_manager as _tasks_init_task_manager,
+)
+
 logger = logging.getLogger(__name__)
 
 # Global task manager instance

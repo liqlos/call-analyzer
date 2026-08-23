@@ -1,10 +1,19 @@
-from datetime import datetime
-from sqlalchemy import Column, Integer, String, DateTime, Boolean, JSON, create_engine, Float
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, scoped_session
 import hashlib
 import os
+from datetime import datetime
 from pathlib import Path
+
+from sqlalchemy import (
+    JSON,
+    Column,
+    DateTime,
+    Float,
+    Integer,
+    String,
+    create_engine,
+)
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import scoped_session, sessionmaker
 
 # Database setup
 # Store SQLite DB under the data directory by default so settings persist across container restarts

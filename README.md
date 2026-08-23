@@ -1,5 +1,8 @@
 # Call Analyzer
 
+[![CI](https://github.com/liqlos/call-analyzer/actions/workflows/ci.yml/badge.svg)](https://github.com/liqlos/call-analyzer/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Self-hosted speech analytics for call recordings: transcription (Russian-first, multi-language), speaker diarization, and semantic search over transcripts. Audio stays on your machine.
 
 - **Transcription** — OpenAI Whisper, batch uploads, progress tracking per file

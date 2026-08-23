@@ -7,15 +7,13 @@ Provides endpoints to view and update HuggingFace token, Whisper model level,
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from models import AppConfig, ProcessedFile, get_db
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-
-from models import AppConfig, ProcessedFile, get_db
 
 router = APIRouter(prefix="/api/config", tags=["config"])
 

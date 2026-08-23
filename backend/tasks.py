@@ -1,25 +1,25 @@
-import os
-import time
+import datetime
 import json
 import logging
-import threading
-import traceback
-import hashlib
-import datetime
-from pathlib import Path
-from typing import Dict, List, Optional, Any, Callable
-from dataclasses import dataclass, field, asdict
-from enum import Enum
-import uuid
+import os
 import shutil
+import threading
+import time
+import traceback
+import uuid
+from dataclasses import asdict, dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from models import Base, ProcessedFile, TaskFileRecord, TaskRecord
+
+# Speech-to-text imports
+from speech_to_text import SpeechToTextProcessor
 
 # Database imports
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from models import ProcessedFile, Base, TaskRecord, TaskFileRecord
-
-# Speech-to-text imports
-from speech_to_text import SpeechToTextProcessor
 
 logger = logging.getLogger(__name__)
 

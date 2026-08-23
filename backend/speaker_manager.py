@@ -1,17 +1,14 @@
-import os
 import json
 import logging
-import numpy as np
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any, Union
-from dataclasses import dataclass, asdict, field
-import uuid
 import shutil
 import time
-from datetime import datetime
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
+
 import faiss
-import json
-from collections import defaultdict
+import numpy as np
 
 logger = logging.getLogger(__name__)
 

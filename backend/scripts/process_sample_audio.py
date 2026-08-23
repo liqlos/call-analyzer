@@ -4,14 +4,14 @@ Test script to verify the audio processing pipeline.
 This script uploads a sample audio file and monitors the processing status.
 """
 
-import os
-import sys
-import time
 import json
 import logging
-import requests
+import sys
+import time
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Optional
+
+import requests
 
 # Configure logging
 logging.basicConfig(

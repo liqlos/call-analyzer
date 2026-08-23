@@ -348,8 +348,6 @@ export default function UploadPage() {
     const POLL_INTERVAL_MS = 500; // poll every 0.5 s for smoother progress updates
 
     // Store interval id so we can reference inside poll
-    let intervalId: ReturnType<typeof setInterval>;
-
     const poll = async () => {
       const status = await checkRebuildStatus();
 
@@ -377,11 +375,11 @@ export default function UploadPage() {
       }
     };
 
+    const intervalId = setInterval(poll, POLL_INTERVAL_MS);
+    setPollingInterval(intervalId);
+
     // Run an immediate check so the UI reflects progress instantly
     poll();
-
-    intervalId = setInterval(poll, POLL_INTERVAL_MS);
-    setPollingInterval(intervalId);
 
     // Return a cleanup function in case caller wants to stop polling manually
     return () => clearInterval(intervalId);

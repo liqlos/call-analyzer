@@ -1,25 +1,21 @@
-import os
 import json
 import logging
-import tempfile
+import os
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
+
 import numpy as np
-from pathlib import Path
-from typing import List, Dict, Any, Optional, Tuple, Union
-from dataclasses import dataclass, field
 import torch
+import torchaudio
+import torchaudio.functional as F
 import whisper
 from pyannote.audio import Pipeline
 from pyannote.audio.pipelines.speaker_verification import PretrainedSpeakerEmbedding
-from speechbrain.pretrained import EncoderClassifier
-from pyannote.core import Annotation, Segment
-from tqdm import tqdm
-import torchaudio
-import torchaudio.functional as F
-import time
-from datetime import datetime
+from pyannote.core import Annotation
 
 # Import speaker manager
-from speaker_manager import get_speaker_manager, SpeakerManager
+from speaker_manager import get_speaker_manager
+from speechbrain.pretrained import EncoderClassifier
 
 logger = logging.getLogger(__name__)
 
