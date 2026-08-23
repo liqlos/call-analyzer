@@ -1,13 +1,12 @@
 # Environment variables (see .env.example)
 x-shared-env: &shared-env
-  UPLOAD_FOLDER: /app/data/uploads
-  INDEX_DIR: /data/indices
+  # All persistent paths live under /data (mounted volume)
+  DATA_DIR: /data
   HF_HOME: /data/huggingface
   WHISPER_MODEL: ${WHISPER_MODEL:-tiny}
   DEVICE: ${DEVICE-}
   DIARIZATION_ENABLED: ${DIARIZATION_ENABLED:-true}
   HUGGINGFACE_TOKEN: ${HUGGINGFACE_TOKEN:-}
-  PYANNOTE_CACHE: /data/pyannote/cache
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   XDG_CACHE_HOME: /data/huggingface
   HUGGINGFACE_HUB_CACHE: /data/huggingface/hub
@@ -30,12 +29,11 @@ services:
     depends_on:
       api:
         condition: service_healthy
-    command: ["node", "server.js"]
     restart: unless-stopped
     networks:
       - call-analyzer-network
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--method=GET", "--output-document=-", "http://localhost:3000"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:3000 || exit 1"]
       interval: 45s
       timeout: 30s
       retries: 3
@@ -52,27 +50,25 @@ services:
       <<: *shared-env
       PYTHONUNBUFFERED: 1
       ENVIRONMENT: production
-      MODEL_CACHE_DIR: /data/models
-      AUDIO_PROCESSING_DIR: /data/audio_processing
-      SPEAKER_EMBEDDINGS_DIR: /data/speakers/embeddings
-      SPEAKER_METADATA_DIR: /data/speakers/metadata
+      DATA_DIR: /data
+      UPLOAD_FOLDER: /data/uploads
+      SPEAKER_DATA_DIR: /data/speakers
       # Keep the settings DB on the mounted volume
       DATABASE_URL: sqlite:////data/call_analyzer.db
-      # Increase timeout for model loading
-      UVICORN_TIMEOUT: 900
-      # Allow model downloads on first run (cached in call_analyzer_data volume)
+      # Allow model downloads on first run (cached in the volume)
       TRANSFORMERS_OFFLINE: 0
       HF_DATASETS_OFFLINE: 0
       AUTO_REBUILD_INDEX: ${AUTO_REBUILD_INDEX:-false}
+    restart: unless-stopped
     volumes:
-      - call_analyzer_data:/app/data
+      # Single mount: all paths below live under /data (see DATA_DIR)
       - call_analyzer_data:/data
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--method=GET", "--output-document=-", "http://localhost:8000/health"]
       interval: 45s
       timeout: 30s
       retries: 3
-      start_period: 300s
+      start_period: 900s
     networks:
       - call-analyzer-network
     # GPU support: uncomment if you have an NVIDIA GPU and nvidia-container-runtime installed

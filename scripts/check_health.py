@@ -61,7 +61,7 @@ def main() -> int:
             print(f"[WARN] {base_url}/api/status is unavailable: {status['error']}")
         else:
             print(f"[ OK ] {base_url}/api/status")
-            for key in ("version", "device", "whisper_model", "indexed_files"):
+            for key in ("status", "is_processing", "processed_segments", "total_segments", "percentage", "current_file"):
                 if key in status:
                     print(f"       {key}: {status[key]}")
 

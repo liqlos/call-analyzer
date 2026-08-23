@@ -13,8 +13,9 @@ NC='\033[0m' # No Color
 echo -e "${YELLOW}Initializing Call Analyzer environment...${NC}"
 
 # Base directories
+# Local runs default to backend/data (see DATA_DIR in backend/main.py)
 BASE_DIR=$(pwd)
-DATA_DIR="${BASE_DIR}/data"
+DATA_DIR="${BASE_DIR}/backend/data"
 
 # Create required directories
 echo -e "${GREEN}Creating directories...${NC}"
