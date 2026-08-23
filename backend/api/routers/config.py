@@ -125,7 +125,6 @@ def update_settings(new_cfg: SettingsIn, db: Session = Depends(get_db)):
         os.environ["DEFAULT_LANGUAGE"] = cfg.language
     if cfg.speaker_similarity is not None:
         os.environ["MIN_SPEAKER_SIMILARITY"] = str(cfg.speaker_similarity)
-        os.environ["DEFAULT_LANGUAGE"] = cfg.language
 
     # Hot-reload task manager with new Whisper model (if running)
     if cfg.whisper_model:

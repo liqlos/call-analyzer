@@ -71,11 +71,6 @@ RUN set -e; \
     done && \
     rm -rf /var/lib/apt/lists/*
 
-# Add Debian security key
-RUN mkdir -p /etc/apt/keyrings && \
-    curl -fsSL https://packages.wazuh.com/key/GPG-KEY-WAZUH | gpg --dearmor -o /etc/apt/keyrings/wazuh.gpg && \
-    echo "deb [signed-by=/etc/apt/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main" | tee /etc/apt/sources.list.d/wazuh.list
-
 # Install system dependencies in groups with retries
 RUN set -e; \
     for i in 1 2 3 4 5; do \
@@ -145,8 +140,8 @@ ENV \
     PIP_DISABLE_PIP_VERSION_CHECK=on \
     # Application paths
     HF_HOME="/data/huggingface" \
-    UPLOAD_FOLDER="/data/uploads" \
-    INDEX_DIR="/data/index" \
+    UPLOAD_FOLDER="/app/data/uploads" \
+    INDEX_DIR="/data/indices" \
     # Security
     PYTHONPATH="/app"
 
@@ -199,14 +194,7 @@ RUN mkdir -p $HUGGINGFACE_HUB_CACHE $TORCH_HOME $MPLCONFIGDIR \
 WORKDIR /app
 
 # Copy requirements files
-COPY --chown=appuser:appuser requirements.txt requirements-test.txt ./
-
-# Install test dependencies as root
-USER root
-RUN pip install --no-cache-dir -r requirements-test.txt
-
-# Switch back to appuser
-USER appuser
+COPY --chown=appuser:appuser requirements.txt ./
 
 # Copy installed packages from builder
 COPY --from=builder --chown=appuser:appuser /usr/local/lib/python3.10/site-packages /usr/local/lib/python3.10/site-packages
@@ -240,6 +228,6 @@ EXPOSE 8000
 VOLUME ["/data"]
 
 # Command to run the application
-# Run the application with debug logging
+# Log level can be adjusted via the LOG_LEVEL environment variable (see .env.example)
 # Disable reload in container as it can cause issues with file watching
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--log-level", "debug", "--no-use-colors"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port 8000 --log-level ${LOG_LEVEL:-info} --no-use-colors"]

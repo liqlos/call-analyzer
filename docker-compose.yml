@@ -4,13 +4,11 @@ x-shared-env: &shared-env
   INDEX_DIR: /data/indices
   HF_HOME: /data/huggingface
   WHISPER_MODEL: ${WHISPER_MODEL:-tiny}
-  DEVICE: ${DEVICE:-cuda}
+  DEVICE: ${DEVICE-}
   DIARIZATION_ENABLED: ${DIARIZATION_ENABLED:-true}
   HUGGINGFACE_TOKEN: ${HUGGINGFACE_TOKEN:-}
   PYANNOTE_CACHE: /data/pyannote/cache
-  WORKERS: ${WORKERS:-1}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
-  # Set environment variables for Hugging Face and PyAnnote
   XDG_CACHE_HOME: /data/huggingface
   HUGGINGFACE_HUB_CACHE: /data/huggingface/hub
   TRANSFORMERS_CACHE: /data/huggingface/transformers
@@ -18,17 +16,17 @@ x-shared-env: &shared-env
   MPLCONFIGDIR: /data/matplotlib
 
 services:
-  # Frontend service
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     container_name: call-analyzer-frontend
     ports:
       - "3000:3000"
     environment:
       - NODE_ENV=production
-      - NEXT_PUBLIC_API_URL=http://localhost:8000
     depends_on:
       api:
         condition: service_healthy
@@ -43,7 +41,6 @@ services:
       retries: 3
       start_period: 30s
 
-  # Backend API service
   api:
     build:
       context: ./backend
@@ -59,6 +56,8 @@ services:
       AUDIO_PROCESSING_DIR: /data/audio_processing
       SPEAKER_EMBEDDINGS_DIR: /data/speakers/embeddings
       SPEAKER_METADATA_DIR: /data/speakers/metadata
+      # Keep the settings DB on the mounted volume
+      DATABASE_URL: sqlite:////data/call_analyzer.db
       # Increase timeout for model loading
       UVICORN_TIMEOUT: 900
       # Allow model downloads on first run (cached in call_analyzer_data volume)
@@ -76,7 +75,7 @@ services:
       start_period: 300s
     networks:
       - call-analyzer-network
-    # GPU support - uncomment if you have NVIDIA GPU and nvidia-container-runtime installed
+    # GPU support: uncomment if you have an NVIDIA GPU and nvidia-container-runtime installed
     # deploy:
     #   resources:
     #     reservations:
@@ -85,13 +84,11 @@ services:
     #           count: 1
     #           capabilities: [gpu]
 
-# Named volumes for persistent data
 volumes:
   # Application data (uploads, indices, model cache, etc.)
   call_analyzer_data:
     driver: local
 
-# Networks configuration
 networks:
   call-analyzer-network:
     driver: bridge

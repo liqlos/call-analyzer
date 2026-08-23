@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Health check for a running Call Analyzer instance.
 
-Checks the /health and /api/status endpoints and reports the result.
+Checks the /health and /api/status endpoints and reports the results.
 
 Usage:
     python scripts/check_health.py [--base-url http://localhost:8000] [--output text|json]

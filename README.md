@@ -22,7 +22,7 @@ cd call-analyzer
 cp .env.example .env
 ```
 
-Edit `.env`: set `HUGGINGFACE_TOKEN`, and `DEVICE=cpu` if you have no NVIDIA GPU. Then:
+Edit `.env` and set `HUGGINGFACE_TOKEN`. Then:
 
 ```bash
 docker compose up -d
@@ -34,7 +34,7 @@ The first run downloads Whisper and pyannote models (several GB). When it's up:
 - API docs (Swagger): http://localhost:8000/docs
 - Health check: http://localhost:8000/health
 
-Upload audio on the **Upload** page; transcribed calls become searchable immediately.
+Upload audio on the **Upload** page. Once a call is transcribed, it can be played back with its transcript and searched.
 
 ## Configuration
 
@@ -42,14 +42,15 @@ Environment variables for `.env` (used by `docker compose`):
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `DEVICE` | Inference device: `cuda` or `cpu` | `cuda` |
-| `WORKERS` | Number of uvicorn workers | `1` |
+| `DEVICE` | Inference device: `cuda`, `cpu`, or empty for auto-detect (falls back to `cpu` when CUDA is unavailable) | auto |
 | `WHISPER_MODEL` | Whisper model size: `tiny`, `base`, `small`, `medium`, `large` | `tiny` |
 | `HUGGINGFACE_TOKEN` | HuggingFace token for pyannote models | — |
 | `DIARIZATION_ENABLED` | Set to `false` to skip diarization | `true` |
 | `AUTO_REBUILD_INDEX` | Rebuild the FAISS index on startup | `false` |
-| `LOG_LEVEL` | Backend log level | `INFO` |
+| `LOG_LEVEL` | Uvicorn log level | `INFO` |
 | `NEXT_PUBLIC_API_URL` | Backend URL as seen from the browser | `http://localhost:8000` |
+
+Defaults shown are from `.env.example` / `docker-compose.yml`.
 
 The Whisper model can also be changed at runtime on the **Settings** page or via `PUT /api/config` — but only while no data is indexed.
 
@@ -65,8 +66,9 @@ Interactive docs live at `/docs`. All endpoints accept and return JSON except fi
 | `POST` | `/api/audio/upload` | Upload a single file |
 | `GET` | `/api/audio/tasks/{task_id}` | Task status and per-file progress (`?include_files=true`) |
 | `GET` | `/api/audio/tasks` | List tasks (`limit`, `offset`, `include_files`) |
+| `GET` | `/audio/{file_name}` | Stream a processed audio file (supports Range requests) |
 | `POST` | `/api/audio/tasks/resume` | Resume interrupted tasks after a restart |
-| `DELETE` | `/api/audio/tasks/clear` | Delete tasks older than N days (`?days_old=7`) |
+| `DELETE` | `/api/audio/tasks/clear` | Delete tasks older than N days (`?older_than_days=7`) |
 
 ### Search
 
@@ -81,7 +83,7 @@ Interactive docs live at `/docs`. All endpoints accept and return JSON except fi
 |--------|----------|-------------|
 | `GET` / `POST` | `/api/audio/speakers` | List / create speakers |
 | `GET` / `PUT` / `DELETE` | `/api/audio/speakers/{speaker_id}` | Speaker details, rename, delete |
-| `POST` | `/api/audio/speakers/{speaker_id}/embedding` | Attach a reference audio sample |
+| `POST` | `/api/audio/speakers/{speaker_id}/embedding` | Set a speaker's voice embedding directly |
 | `POST` | `/api/audio/speakers/recompute` | Re-match speakers across all calls |
 
 ### Service and settings
@@ -92,7 +94,7 @@ Interactive docs live at `/docs`. All endpoints accept and return JSON except fi
 | `GET` | `/api/status` | Detailed system status |
 | `GET` / `PUT` | `/api/config` | Read / update settings (token, model, language) |
 | `POST` | `/api/config/reset` | Reset settings to defaults |
-| `POST` | `/api/clean-data` | Delete all uploads, transcripts and indices |
+| `POST` | `/api/clean-data` | Delete all uploads, transcripts, and indices |
 
 Example — batch upload:
 
@@ -109,8 +111,8 @@ Response:
 {
   "task_id": "550e8400-e29b-41d4-a716-446655440000",
   "status": "pending",
-  "total_files": 2,
-  "created_at": "2025-06-25T13:45:00"
+  "message": "Files uploaded successfully",
+  "files": []
 }
 ```
 
@@ -126,39 +128,32 @@ pip install -r backend/requirements.txt -r backend/requirements-test.txt
 uvicorn main:app --reload --app-dir backend
 ```
 
-Frontend (Node 18+):
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
+Frontend (Node 18+): see [frontend/README.md](frontend/README.md).
 
 Utility scripts:
 
 ```bash
-python scripts/check_health.py            # verify the running instance
-python scripts/test_search.py "query"     # try the search endpoint
-./scripts/init_env.sh                     # create local data directories
+python scripts/check_health.py                    # verify the running instance
+python scripts/test_search.py --query "query"     # try the search endpoint
+./scripts/init_env.sh                             # create local data directories
 ```
 
 ## Troubleshooting
 
 - **401 when downloading models** — some pyannote models require accepting their license on the model page before your token can fetch them. Open the model page on huggingface.co, agree to the terms, retry.
 - **Slow transcription** — use a smaller `WHISPER_MODEL`, or run on a machine with an NVIDIA GPU (`DEVICE=cuda`). The first request is slower because models load on demand.
-- **Diarization fails or speakers are missing** — check `HUGGINGFACE_TOKEN` and license acceptance above; without it set `DIARIZATION_ENABLED=false` to transcribe without speakers.
+- **Diarization fails or speakers are missing** — check `HUGGINGFACE_TOKEN` and license acceptance above; otherwise set `DIARIZATION_ENABLED=false` to transcribe without speaker labels.
 - **Out of memory** — large Whisper models need several GB of RAM/VRAM; `base` or `small` is enough for most call recordings.
 - **Lost data after restart** — data lives in the `call_analyzer_data` Docker volume; don't run `docker compose down -v` unless you want to wipe it.
 
 ## Project structure
 
 ```
-├── backend/        # FastAPI service: transcription, diarization, search
-│   ├── api/        #   routers
-│   ├── main.py     #   app entrypoint
-│   └── ...
-├── frontend/       # Next.js UI: upload, playback, search, speakers
-├── scripts/        # utility scripts (health check, search test)
+├── backend/             # FastAPI service: transcription, diarization, search
+│   ├── api/             #   routers
+│   └── main.py          #   app entrypoint
+├── frontend/            # Next.js UI: upload, playback, search, speakers
+├── scripts/             # utility scripts (health check, search test)
 └── docker-compose.yml
 ```
 

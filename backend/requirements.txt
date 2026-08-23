@@ -29,7 +29,3 @@ resampy>=0.4.2
 webrtcvad>=2.0.10
 SpeechRecognition>=3.10.0
 pydub>=0.25.1
-
-# For background tasks
-celery[redis]>=5.3.0
-redis>=4.5.4

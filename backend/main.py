@@ -30,6 +30,19 @@ logger = logging.getLogger(__name__)
 logger.info("Starting application initialization...")
 
 # ------------------------------------------------------------------
+# Paths
+# BASE_DIR is /app inside the container and backend/ for local runs;
+# override with DATA_DIR if needed.
+# ------------------------------------------------------------------
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("DATA_DIR") or BASE_DIR / "data")
+UPLOAD_DIR = DATA_DIR / "uploads"
+AUDIO_DIR = DATA_DIR / "uploads"  # unify naming (uploads holds audio)
+TRANSCRIPTION_DIR = DATA_DIR / "audio_processing"  # Changed to canonical audio_processing directory
+INDEX_DIR = DATA_DIR / "indices"
+SPEAKER_DATA_DIR = Path(os.environ.get("SPEAKER_DATA_DIR") or DATA_DIR / "speakers")
+
+# ------------------------------------------------------------------
 # Helper: get Whisper model setting, prioritizing value saved in DB
 # ------------------------------------------------------------------
 
@@ -70,7 +83,7 @@ logger.info(f"Initializing task manager with Whisper '{model_name_env}' model...
 try:
     from task_manager import init_task_manager, get_task_manager
     init_task_manager(
-        output_dir="/app/data/audio_processing",
+        output_dir=str(TRANSCRIPTION_DIR),
         model_name=model_name_env
     )
     logger.info(f"Task manager initialized successfully with Whisper '{model_name_env}' model")
@@ -150,15 +163,6 @@ def create_app():
         redoc_url="/redoc"
     )
     
-    # Import and include routers with tags
-    from api.routers import audio, config
-    app.include_router(
-        audio.router,
-        prefix="/api",
-        tags=["audio"],
-        responses={404: {"description": "Not found"}},
-    )
-
     # Include configuration router (settings)
     app.include_router(config.router)
     
@@ -187,20 +191,19 @@ def create_app():
             from tasks import init_task_manager
             model_name_env = _get_startup_whisper_model()
             tm = init_task_manager(
-                output_dir="/app/data/audio_processing",
+                output_dir=str(TRANSCRIPTION_DIR),
                 model_name=model_name_env
             )
             # Resume any incomplete tasks persisted in DB
             resume_count = tm.resume_incomplete_tasks()
             logger.info("Resumed %d incomplete tasks on startup", resume_count)
-            os.makedirs("/app/data/audio_processing", exist_ok=True)
-            os.makedirs("/app/data/speakers", exist_ok=True)
+            os.makedirs(SPEAKER_DATA_DIR, exist_ok=True)
             logger.info("Ensured all required directories exist")
             
 
             
             # Initialize speaker manager
-            init_speaker_manager("/app/data/speakers")
+            init_speaker_manager(str(SPEAKER_DATA_DIR))
             
             logger.info("Application startup complete")
         
@@ -224,21 +227,16 @@ app.add_middleware(
 )
 
 # Mount static files
-app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="static")
+# Mount static files
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+os.makedirs(STATIC_DIR, exist_ok=True)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 # Model and index
 model = None
 index = None
 file_mapping = []
 segment_info = []
-
-# Constants
-BASE_DIR = Path("/app")  # Use absolute path to /app
-DATA_DIR = BASE_DIR / "data"
-UPLOAD_DIR = DATA_DIR / "uploads"
-AUDIO_DIR = DATA_DIR / "uploads"  # unify naming (uploads holds audio)
-TRANSCRIPTION_DIR = DATA_DIR / "audio_processing"  # Changed to canonical audio_processing directory
-INDEX_DIR = DATA_DIR / "indices"
 
 # Import routers
 from api.routers import audio as audio_router
@@ -607,10 +605,10 @@ async def startup_event():
     
     try:
         # Ensure all required directories exist
-        os.makedirs("/app/data/uploads", exist_ok=True)
-        os.makedirs("/app/data/indices", exist_ok=True)
-        os.makedirs("/app/data/audio_processing", exist_ok=True)
-        os.makedirs("/app/data/speakers", exist_ok=True)
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        os.makedirs(INDEX_DIR, exist_ok=True)
+        os.makedirs(TRANSCRIPTION_DIR, exist_ok=True)
+        os.makedirs(SPEAKER_DATA_DIR, exist_ok=True)
         logger.info("Ensured all required directories exist")
         
         # Load the model
@@ -1122,10 +1120,6 @@ async def get_status():
 from pathlib import Path
 import shutil
 
-DATA_DIR = Path(os.environ.get("DATA_DIR", "data"))
-UPLOADS_DIR = DATA_DIR / "uploads"
-TRANSCRIPTION_DIR = DATA_DIR / "audio_processing"
-INDEX_DIR = DATA_DIR / "index"
 
 @app.post("/api/clean-data", tags=["admin"])
 async def clean_data():
@@ -1138,7 +1132,7 @@ async def clean_data():
         raise HTTPException(status_code=400, detail="Cannot clean while transcription tasks are in progress")
 
     deleted_any = False
-    for p in [UPLOADS_DIR, TRANSCRIPTION_DIR, INDEX_DIR, DATA_DIR / "indices"]:
+    for p in [UPLOAD_DIR, TRANSCRIPTION_DIR, INDEX_DIR, SPEAKER_DATA_DIR]:
         if p.exists():
             shutil.rmtree(p, ignore_errors=True)
             deleted_any = True

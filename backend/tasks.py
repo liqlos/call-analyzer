@@ -372,7 +372,7 @@ class TaskManager:
         
         # Initialize database
         # Use same persistent database as models.py
-        self.db_url = os.getenv("DATABASE_URL", "sqlite:////data/call_analyzer.db")
+        self.db_url = os.getenv("DATABASE_URL", f"sqlite:///{Path(os.getenv('DATA_DIR', 'data')) / 'call_analyzer.db'}")
         self.engine = create_engine(self.db_url)
         self.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
         
@@ -384,7 +384,7 @@ class TaskManager:
         # Initialize speaker manager if needed
         if self.diarization_enabled and self.match_speakers:
             from speaker_manager import init_speaker_manager
-            speaker_data_dir = os.getenv("SPEAKER_DATA_DIR", "./speaker_data")
+            speaker_data_dir = os.getenv("SPEAKER_DATA_DIR") or os.path.join(os.getenv("DATA_DIR", "data"), "speakers")
             os.makedirs(speaker_data_dir, exist_ok=True)
             init_speaker_manager(speaker_data_dir)
     
@@ -629,7 +629,7 @@ class TaskManager:
                         audio_path = Path(task.output_dir) / "uploads" / filename
                         # Global uploads directory fallback
                         if not audio_path.exists():
-                            global_upload = Path(os.getenv("UPLOAD_FOLDER", "/data/uploads")) / filename
+                            global_upload = Path(os.getenv("UPLOAD_FOLDER", os.path.join(os.getenv("DATA_DIR", "data"), "uploads"))) / filename
                             audio_path = global_upload
                     
                     # Wait for file to appear if missing

@@ -41,7 +41,11 @@ class SpeechToTextProcessor:
             device: Device to run the model on (cuda or cpu)
         """
         self.model_name = model_name  # Store model_name as instance variable
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        requested_device = os.getenv("DEVICE") or device
+        if requested_device == "cuda" and not torch.cuda.is_available():
+            logger.warning("DEVICE=cuda requested but no CUDA device is available, falling back to CPU")
+            requested_device = "cpu"
+        self.device = requested_device or ("cuda" if torch.cuda.is_available() else "cpu")
         logger.info(f"Loading Whisper model '{model_name}' on {self.device}")
         
         # Load Whisper model

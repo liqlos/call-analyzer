@@ -529,7 +529,8 @@ async def recompute_global_speakers():
             similarity_threshold = float(os.getenv("MIN_SPEAKER_SIMILARITY", "0.6"))
 
         # Determine possible transcription directories (absolute and relative)
-        search_dirs = [Path("/app/data/audio_processing"), Path("data/audio_processing")]
+        transcription_dir = os.getenv("AUDIO_PROCESSING_DIR") or os.path.join(os.getenv("DATA_DIR", "data"), "audio_processing")
+        search_dirs = [Path(transcription_dir), Path("data/audio_processing")]
         json_files = []
         for d in search_dirs:
             if d.exists():
