@@ -21,7 +21,7 @@ ffmpeg-python>=0.2.0
 # Speech-to-text and diarization
 openai-whisper>=20231117
 pyannote.audio>=3.1.1
-pyannote.database>=5.0.0
+pyannote.database>=6.1.1
 pyannote.core>=5.0.0
 librosa>=0.10.0
 soundfile>=0.12.1
