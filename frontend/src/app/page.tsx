@@ -23,6 +23,8 @@ export default function SearchPage() {
   const [currentlyPlayingIndex, setCurrentlyPlayingIndex] = useState<number | null>(null);
 
   const debounceTimeout = useRef<NodeJS.Timeout | null>(null);
+  // Monotonic counter: only the response to the latest query may update results
+  const searchSeq = useRef(0);
 
   const performSearch = useCallback(async (searchQuery: string) => {
     if (!searchQuery.trim()) {
@@ -31,24 +33,30 @@ export default function SearchPage() {
     }
 
     setIsLoading(true);
+    const seq = ++searchSeq.current;
     try {
-      const searchResponse = await search({ 
+      const searchResponse = await search({
         q: searchQuery,
         limit: 50 // Add a reasonable default limit
       });
-      
+
+      if (seq !== searchSeq.current) return; // a newer query has started
+
       if (!searchResponse.success) {
         throw new Error(searchResponse.error || 'Search failed');
       }
-      
+
       setResults(searchResponse.results);
     } catch (error) {
+      if (seq !== searchSeq.current) return;
       console.error('Search error:', error);
       const errorMessage = error instanceof Error ? error.message : 'Failed to perform search';
       toast.error(errorMessage);
       setResults([]);
     } finally {
-      setIsLoading(false);
+      if (seq === searchSeq.current) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
@@ -76,12 +84,6 @@ export default function SearchPage() {
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     if (query.trim()) {
-      performSearch(query);
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && query.trim()) {
       performSearch(query);
     }
   };
@@ -130,7 +132,6 @@ export default function SearchPage() {
                 type="text"
                 value={query}
                 onChange={(e) => handleQueryChange(e.target.value)}
-                onKeyDown={handleKeyDown}
                 className="focus:ring-blue-500 focus:border-blue-500 block w-full pl-10 pr-12 py-4 sm:text-sm border-gray-300 rounded-md border"
                 placeholder="Search in transcriptions..."
                 aria-label="Search transcriptions"

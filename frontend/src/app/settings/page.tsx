@@ -202,7 +202,11 @@ export default function SettingsPage() {
           max="1"
           step="0.05"
           value={form.speaker_similarity ?? 0.6}
-          onChange={(e) => handleChange('speaker_similarity', parseFloat(e.target.value))}
+          onChange={(e) => {
+            const parsed = parseFloat(e.target.value);
+            // Ignore intermediate empty/invalid input so NaN never reaches the backend
+            if (!Number.isNaN(parsed)) handleChange('speaker_similarity', parsed);
+          }}
           disabled={!form.allow_similarity_change}
           className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-blue-500 disabled:bg-gray-100"
         />

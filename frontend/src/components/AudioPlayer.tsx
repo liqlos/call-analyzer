@@ -37,7 +37,8 @@ export default function AudioPlayer() {
     if (isPlaying) {
       pause();
     } else if (currentTrack) {
-      play(currentTrack);
+      // Resume from the current position, not from the beginning
+      play(currentTrack, currentTime);
     }
   };
 

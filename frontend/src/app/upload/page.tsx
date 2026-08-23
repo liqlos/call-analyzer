@@ -6,7 +6,7 @@ import { useDropzone } from 'react-dropzone';
 import { ArrowUpTrayIcon, ArrowPathIcon, CheckCircleIcon, XCircleIcon, ClockIcon } from '@heroicons/react/24/outline';
 import { toast } from 'react-hot-toast';
 import Link from 'next/link';
-import { uploadFiles, rebuildIndex, getTaskStatus, getRebuildStatus, cleanData, resumeTasks, listTasks, Task } from '@/lib/api';
+import { uploadFiles, rebuildIndex, getTaskStatus, getRebuildStatus, cleanData, resumeTasks, listTasks, Task, TaskStatusHttpError } from '@/lib/api';
 
 const STORAGE_KEY = 'call_analyzer_upload_state';
 
@@ -44,7 +44,15 @@ const TASK_PAGE_SIZE = 50;
 
 export default function UploadPage() {
   const saved = loadState();
-  const [files, setFiles] = useState<UploadedFile[]>(() => saved?.files ?? []);
+  const [files, setFiles] = useState<UploadedFile[]>(() => {
+    // File objects don't survive JSON.stringify: restored "pending" entries
+    // have no real file to upload, surface them as errors instead.
+    return (saved?.files ?? []).map(f =>
+      f.status === 'pending' && !(f.file instanceof File)
+        ? { ...f, file: undefined, status: 'error', error: 'File was lost after page reload — please re-add it' }
+        : f,
+    );
+  });
   const [isRebuilding, setIsRebuilding] = useState(false);
   const [isResuming, setIsResuming] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
@@ -157,7 +165,7 @@ export default function UploadPage() {
     try {
       return await getTaskStatus(id);
     } catch (e: any) {
-      if (e?.message?.includes('404')) {
+      if (e instanceof TaskStatusHttpError && e.status === 404) {
         // fallback: reload task list and pick newest
         await loadMoreTasks();
         return null;
@@ -245,20 +253,37 @@ export default function UploadPage() {
     }
   },[files]);
 
-  // Persist state
+  // Persist state (File objects cannot be serialized — keep metadata only)
   useEffect(() => {
-    saveState({ taskId, files });
+    saveState({
+      taskId,
+      files: files.map(({ file, ...rest }) => {
+        void file;
+        return rest;
+      }),
+    });
   }, [taskId, files]);
 
   // Poll backend task status
   useEffect(()=>{
     if(!taskId) return;
+    let busy = false;
     const interval = setInterval(async ()=>{
-      const status = await fetchTaskStatusSafe(taskId);
-      console.log('polled task status', status);
+      if (busy) return; // skip tick while the previous request is still in flight
+      busy = true;
+      let status: Awaited<ReturnType<typeof getTaskStatus>> | null = null;
+      try {
+        status = await fetchTaskStatusSafe(taskId);
+      } catch (err) {
+        // Transient failure (backend restarting, network blip): keep polling.
+        console.error('Task status poll failed', err);
+        busy = false;
+        return;
+      }
       if(!status){
         // Task not found (e.g. deleted on backend). Stop polling and clear persisted task id.
         clearInterval(interval);
+        busy = false;
         setTaskId(null);
         setFiles(prev=>prev.map(f=>f.status==='processing'?{...f,status:'error',error:'Task not found'}:f));
         return;
@@ -292,6 +317,9 @@ export default function UploadPage() {
         };
 
         setFiles(prev => prev.map(f => {
+          // Local files that have not been sent yet are not known to the
+          // backend — leave them untouched instead of overwriting their state.
+          if (f.status === 'pending' || f.status === 'uploading') return f;
           // backend may send just base filename; normalize by comparing base names
           // Match by filename after unicode normalization (NFC) to handle Cyrillic differences
           const normalize = (s: string) => s.normalize('NFC');
@@ -299,15 +327,18 @@ export default function UploadPage() {
             if (!bf.filename) return false;
             return normalize(bf.filename.split('/').pop() || '') === normalize(f.name);
           });
-          const newStatus = mapBackendStatus(backend?.status);
+          if (!backend) return f; // not part of this task — don't clobber local state
+          const newStatus = mapBackendStatus(backend.status);
           anyProcessing = anyProcessing || newStatus === 'processing';
           return { ...f, status: newStatus };
         }));
 
       }
-      if(status.status==='completed' || status.status==='failed'){
+      const terminal = ['completed', 'failed', 'cancelled'];
+      if(terminal.includes((status.status || '').toLowerCase())){
         clearInterval(interval);
       }
+      busy = false;
     },3000);
     return ()=>clearInterval(interval);
   },[taskId]);
@@ -315,7 +346,9 @@ export default function UploadPage() {
   // Function to check rebuild status
   const checkRebuildStatus = useCallback(async () => {
     const status = await getRebuildStatus();
-    if (!status) return { status: 'error' as const, progress: 0 };
+    // Transport failure (backend restarting, network blip) must not be
+    // reported as a terminal error — the rebuild may still be running.
+    if (!status) return { status: 'building' as const, progress: 0 };
     if (status.status === 'running' || status.status === 'queued') {
       const total = status.total_segments || 0;
       const processed = status.processed_segments || 0;

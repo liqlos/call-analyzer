@@ -65,11 +65,11 @@ export async function listSpeakers(): Promise<Speaker[]> {
 }
 
 export async function updateSpeakerName(id: string, name: string): Promise<Speaker> {
-  const res = await fetch(`${API_BASE_URL}/api/audio/speakers/${id}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name }),
-  });
+  // The backend expects the new name as a query parameter
+  const res = await fetch(
+    `${API_BASE_URL}/api/audio/speakers/${encodeURIComponent(id)}?name=${encodeURIComponent(name)}`,
+    { method: 'PUT' },
+  );
   if (!res.ok) throw new Error('Failed to update speaker');
   const data = await res.json();
   return data.speaker;
@@ -191,15 +191,20 @@ export async function uploadFiles(files: File[]): Promise<UploadResponse> {
   }
 }
 
-export async function getTaskStatus(taskId: string) {
-  try {
-    const response = await fetch(`${API_BASE_URL}/api/audio/tasks/${taskId}`);
-    if (!response.ok) throw new Error(`Task status error: ${response.statusText}`);
-    return await response.json();
-  } catch (err) {
-    console.error('Task status API error:', err);
-    return null;
+export class TaskStatusHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
   }
+}
+
+export async function getTaskStatus(taskId: string) {
+  const response = await fetch(`${API_BASE_URL}/api/audio/tasks/${taskId}`);
+  if (!response.ok) {
+    throw new TaskStatusHttpError(response.status, `Task status error: ${response.statusText}`);
+  }
+  return response.json();
 }
 
 export async function rebuildIndex(): Promise<RebuildIndexResponse> {
