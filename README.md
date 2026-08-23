@@ -1,459 +1,174 @@
 # Call Analyzer
 
-<div align="center">
-  <p>
-    <a href="#-features">Features</a> •
-    <a href="#-quick-start">Quick Start</a> •
-    <a href="#-api-reference">API Reference</a> •
-    <a href="#-development">Development</a> •
-    <a href="#-deployment">Deployment</a> •
-    <a href="#-troubleshooting">Troubleshooting</a>
-  </p>
-</div>
+Self-hosted speech analytics for call recordings: transcription (Russian-first, multi-language), speaker diarization, and semantic search over transcripts. Audio stays on your machine.
 
-A high-performance web application for analyzing and searching through call transcripts with synchronized audio playback, featuring automatic speech recognition and speaker diarization.
+- **Transcription** — OpenAI Whisper, batch uploads, progress tracking per file
+- **Diarization** — pyannote.audio splits the conversation by speaker; known speakers are recognized across calls via voice embeddings
+- **Semantic search** — FAISS index over multilingual sentence embeddings, search transcripts by meaning with timestamps
+- **Web UI** — Next.js 15 / React 19 with audio playback synced to the transcript
 
-## ✨ Features
+## Requirements
 
-### 🎙️ Audio Processing
-- **Batch Upload**: Upload multiple audio files at once for processing
-- **Automatic Speech-to-Text**: Russian language transcription using OpenAI's Whisper
-- **Multiple Formats**: Support for MP3, WAV, OGG, and other common audio formats
-- **Configurable Models**: Choose from different model sizes (tiny, base, small, medium, large)
+- Docker and Docker Compose
+- HuggingFace token with access to the [pyannote/speaker-diarization](https://huggingface.co/pyannote/speaker-diarization) models (needed for diarization only)
+- NVIDIA GPU recommended; CPU works but transcription is slow
+- 8 GB RAM minimum, 16 GB recommended; ~10 GB disk for models and data
 
-### 🗣️ Speaker Management
-- **Speaker Diarization**: Identify and separate different speakers
-- **Global Speaker Identification**: Track speakers across multiple calls
-- **Speaker Metadata**: Store and manage speaker information (names, roles, etc.)
+## Quick start
 
-### 🔍 Search & Analytics
-- **Semantic Search**: Natural language search through transcriptions
-- **Context-Aware**: Understands meaning and context in Russian
-- **Relevance Ranking**: Results sorted by relevance with timestamps
-
-### 🎧 Playback & Synchronization
-- **Synchronized Playback**: Listen to audio while following along with the transcript
-- **Precise Seeking**: Jump to specific points in the conversation
-- **Performance Optimized**: Caching for smooth playback
-
-## 🚀 Quick Start
-
-### Prerequisites
-
-- Docker 20.10+ and Docker Compose 2.0+
-- Python 3.10+ (for local development)
-- NVIDIA Container Toolkit (for GPU acceleration, optional)
-- HuggingFace authentication token (for pyannote models)
-- At least 8GB RAM (16GB recommended)
-- At least 10GB free disk space for models and data
-
-### Setup Instructions
-
-1. **Clone the repository** and navigate to the project directory:
-   ```bash
-   git clone https://github.com/yourusername/call-analyzer.git
-   cd call-analyzer
-   ```
-
-2. **Configure the environment**:
-   - Edit the `.env` file with your HuggingFace token and other settings
-   - Set `DEVICE=cuda` if you have an NVIDIA GPU, or `DEVICE=cpu` for CPU-only
-   - Adjust other settings as needed
-
-3. **Start the services**:
-   ```bash
-   docker-compose up -d
-   ```
-   
-   The first run will download the required models, which may take some time depending on your internet connection.
-
-5. **Access the application**:
-   - Frontend: http://localhost:3000
-   - API Documentation: http://localhost:8000/docs
-   - Health Check: http://localhost:8000/health
-
-## 📚 API Reference
-
-### Authentication
-
-All API endpoints (except `/health`) require authentication using an API key. Include the API key in the `X-API-Key` header with each request.
-
-```http
-GET /api/status
-X-API-Key: your-api-key-here
+```bash
+git clone https://github.com/liqlos/call-analyzer.git
+cd call-analyzer
+cp .env.example .env
 ```
 
-### Rate Limiting
+Edit `.env`: set `HUGGINGFACE_TOKEN`, and `DEVICE=cpu` if you have no NVIDIA GPU. Then:
 
-- 100 requests per minute per IP address
-- 1000 requests per hour per API key
-
-### Base URLs
-
-- Development: `http://localhost:8000`
-- Production: `https://api.call-analyzer.example.com/v1`
-
-### Endpoints
-
-#### Audio Processing
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `POST` | `/api/audio/upload/batch` | Upload multiple audio files for processing |
-| `GET`  | `/api/audio/tasks/{task_id}` | Get status of a processing task |
-| `GET`  | `/api/audio/tasks` | List all processing tasks |
-| `DELETE` | `/api/audio/tasks/clear` | Remove old completed tasks |
-
-#### Speaker Management
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `GET`  | `/api/audio/speakers` | List all speakers |
-| `POST` | `/api/audio/speakers` | Create a new speaker |
-| `GET`  | `/api/audio/speakers/{speaker_id}` | Get speaker details |
-| `PUT`  | `/api/audio/speakers/{speaker_id}` | Update speaker information |
-| `DELETE` | `/api/audio/speakers/{speaker_id}` | Delete a speaker |
-
-#### Search
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `GET`  | `/api/search` | Search through transcriptions |
-| `POST` | `/api/rebuild-index` | Rebuild the search index |
-| `POST` | `/api/clean-data` | Delete all uploads, transcriptions and indices |
-
-#### Settings
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `GET`  | `/api/config` | Retrieve current application settings |
-| `PUT` | `/api/config` | Update application settings (model, token, language) |
-| `POST` | `/api/config/reset` | Reset settings to defaults |
-
-> Note: Whisper model can be changed only when no data exists (upload & index cleared).
-
-#### System
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `GET`  | `/health` | Health check |
-| `HEAD` | `/health` | Lightweight health check |
-| `GET`  | `/api/status` | Detailed system status |
-
-### Example Requests
-
-#### Batch Upload
-
-Upload multiple audio files for batch processing:
-
-```http
-POST /api/audio/upload/batch
-Content-Type: multipart/form-data
-X-API-Key: your-api-key-here
-
-{
-  "files": [audio_file1.mp3, audio_file2.wav, ...],
-  "language": "ru"
-}
+```bash
+docker compose up -d
 ```
 
-**Response (201 Created):**
-```json
-{
-  "task_id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "pending",
-  "total_files": 3,
-  "created_at": "2025-06-25T13:45:00.000Z"
-}
-```
+The first run downloads Whisper and pyannote models (several GB). When it's up:
 
-#### Get Task Status
+- Web UI: http://localhost:3000
+- API docs (Swagger): http://localhost:8000/docs
+- Health check: http://localhost:8000/health
 
-```http
-GET /api/audio/tasks/550e8400-e29b-41d4-a716-446655440000?include_files=true
-X-API-Key: your-api-key-here
-```
+Upload audio on the **Upload** page; transcribed calls become searchable immediately.
 
-**Response (200 OK):**
-```json
-{
-  "task_id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "transcribation",
-  "progress": {
-    "current": 1,
-    "total": 3,
-    "completed": 0
-  },
-  "created_at": 1687707900.0,
-  "updated_at": 1687707910.0,
-  "language": "ru",
-  "files": [
-    {
-      "filename": "call1.mp3",
-      "status": "transcribation",
-      "details": "Transcribing..."
-    },
-    {
-      "filename": "call2.mp3",
-      "status": "pending"
-    },
-    {
-      "filename": "call3.mp3",
-      "status": "pending"
-    }
-  ]
-}
-```
+## Configuration
 
-## 🛠 Development
-
-### Local Setup
-
-1. **Create and activate virtual environment**
-   ```bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows: .\venv\Scripts\activate
-   ```
-
-2. **Install dependencies**
-   ```bash
-   pip install -r requirements.txt
-   pip install -r requirements-dev.txt
-   ```
-
-3. **Set up environment variables**
-   ```bash
-   cp .env.example .env
-   # Edit .env with your configuration
-   ```
-
-4. **Run the development server**
-   ```bash
-   uvicorn backend.main:app --reload
-   ```
-
-## 🐳 Deployment
-
-### Docker Compose
-
-The recommended way to deploy the application is using Docker Compose:
-
-```yaml
-version: '3.8'
-
-services:
-  api:
-    build: .
-    ports:
-      - "8000:8000"
-    environment:
-      - DEVICE=${DEVICE:-cpu}
-      - HUGGINGFACE_TOKEN=${HUGGINGFACE_TOKEN}
-    volumes:
-      - ./data:/app/data
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-```
-
-### Environment Variables
+Environment variables for `.env` (used by `docker compose`):
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `DEVICE` | Processing device (`cuda` or `cpu`) | `cpu` |
-| `HUGGINGFACE_TOKEN` | HuggingFace API token for model access | - |
-| `API_KEYS` | Comma-separated list of valid API keys | - |
-| `LOG_LEVEL` | Logging level | `INFO` |
-| `MODEL_SIZE` | Whisper model size | `base` |
+| `DEVICE` | Inference device: `cuda` or `cpu` | `cuda` |
+| `WORKERS` | Number of uvicorn workers | `1` |
+| `WHISPER_MODEL` | Whisper model size: `tiny`, `base`, `small`, `medium`, `large` | `tiny` |
+| `HUGGINGFACE_TOKEN` | HuggingFace token for pyannote models | — |
+| `DIARIZATION_ENABLED` | Set to `false` to skip diarization | `true` |
+| `AUTO_REBUILD_INDEX` | Rebuild the FAISS index on startup | `false` |
+| `LOG_LEVEL` | Backend log level | `INFO` |
+| `NEXT_PUBLIC_API_URL` | Backend URL as seen from the browser | `http://localhost:8000` |
 
-## 🚨 Troubleshooting
+The Whisper model can also be changed at runtime on the **Settings** page or via `PUT /api/config` — but only while no data is indexed.
 
-### Common Issues
+## API
 
-**Slow Transcription**
-- Ensure you're using a GPU if available
-- Try a smaller model size (e.g., `base` or `small` instead of `large`)
-- Check system resources (CPU/GPU usage, memory)
+Interactive docs live at `/docs`. All endpoints accept and return JSON except file uploads and audio streaming.
 
-**Authentication Errors**
-- Verify your API key is correct and included in requests
-- Check that the `X-API-Key` header is properly set
+### Audio processing
 
-**Model Loading Issues**
-- Ensure you have a valid HuggingFace token
-- Check disk space (models can be several GB)
-- Verify internet connectivity for model downloads
-- For some HuggingFace models (e.g. **pyannote/embedding** or specific Whisper checkpoints) you must **click “Agree” to the model license/terms** on the model page before your token is allowed to download it. If a download 401’s even with a valid token, visit the model page in your browser and accept the usage conditions, then retry.
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `POST` | `/api/audio/upload/batch` | Upload multiple files for transcription |
+| `POST` | `/api/audio/upload` | Upload a single file |
+| `GET` | `/api/audio/tasks/{task_id}` | Task status and per-file progress (`?include_files=true`) |
+| `GET` | `/api/audio/tasks` | List tasks (`limit`, `offset`, `include_files`) |
+| `POST` | `/api/audio/tasks/resume` | Resume interrupted tasks after a restart |
+| `DELETE` | `/api/audio/tasks/clear` | Delete tasks older than N days (`?days_old=7`) |
 
-### Performance Tips
-- Use `DEVICE=cuda` for GPU acceleration
-- The first transcription will be slower as models are loaded
-- Processing time scales with audio length and model size
-- For production, consider using a larger instance with more CPU/RAM
+### Search
 
-## API Endpoints
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/search?q=...&limit=10` | Semantic search over transcripts |
+| `POST` | `/api/rebuild-index` | Rebuild the FAISS index from stored transcripts |
 
-### Batch Upload
+### Speakers
 
-Upload multiple audio files for batch processing:
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` / `POST` | `/api/audio/speakers` | List / create speakers |
+| `GET` / `PUT` / `DELETE` | `/api/audio/speakers/{speaker_id}` | Speaker details, rename, delete |
+| `POST` | `/api/audio/speakers/{speaker_id}/embedding` | Attach a reference audio sample |
+| `POST` | `/api/audio/speakers/recompute` | Re-match speakers across all calls |
 
+### Service and settings
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` / `HEAD` | `/health` | Health check |
+| `GET` | `/api/status` | Detailed system status |
+| `GET` / `PUT` | `/api/config` | Read / update settings (token, model, language) |
+| `POST` | `/api/config/reset` | Reset settings to defaults |
+| `POST` | `/api/clean-data` | Delete all uploads, transcripts and indices |
+
+Example — batch upload:
+
+```bash
+curl -X POST http://localhost:8000/api/audio/upload/batch \
+  -F "files=@call1.mp3" \
+  -F "files=@call2.wav" \
+  -F "language=ru"
 ```
-POST /api/audio/upload/batch
-```
 
-**Request Headers:**
-- `Content-Type`: multipart/form-data
+Response:
 
-**Form Data:**
-- `files`: List of audio files to process (required)
-- `language`: Language code (default: "ru")
-
-**Response (201 Created):**
 ```json
 {
   "task_id": "550e8400-e29b-41d4-a716-446655440000",
   "status": "pending",
-  "total_files": 3,
-  "created_at": "2025-06-25T13:45:00.000Z"
+  "total_files": 2,
+  "created_at": "2025-06-25T13:45:00"
 }
 ```
 
-### Get Task Status
+Poll `GET /api/audio/tasks/{task_id}?include_files=true` for progress.
 
-Get the status of a batch processing task:
+## Development
 
-```
-GET /api/audio/tasks/{task_id}
-```
+Backend (Python 3.10+):
 
-**Query Parameters:**
-- `include_files`: Include detailed file information (default: true)
-
-**Response (200 OK):**
-```json
-{
-  "task_id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "transcribation",
-  "progress": {
-    "current": 1,
-    "total": 3,
-    "completed": 0
-  },
-  "created_at": 1687707900.0,
-  "updated_at": 1687707910.0,
-  "language": "ru",
-  "files": [
-    {
-      "filename": "call1.mp3",
-      "status": "transcribation",
-      "details": "Transcribing..."
-    },
-    {
-      "filename": "call2.mp3",
-      "status": "pending"
-    },
-    {
-      "filename": "call3.mp3",
-      "status": "pending"
-    }
-  ]
-}
+```bash
+python -m venv venv && source venv/bin/activate
+pip install -r backend/requirements.txt -r backend/requirements-test.txt
+uvicorn main:app --reload --app-dir backend
 ```
 
-### List All Tasks
+Frontend (Node 18+):
 
-List all batch processing tasks with pagination:
-
-```
-GET /api/audio/tasks
-```
-
-**Query Parameters:**
-- `limit`: Number of tasks to return (default: 100, max: 1000)
-- `offset`: Number of tasks to skip (default: 0)
-- `include_files`: Include detailed file information (default: false)
-
-**Response (200 OK):**
-```json
-{
-  "tasks": [
-    {
-      "task_id": "550e8400-e29b-41d4-a716-446655440000",
-      "status": "completed",
-      "progress": {
-        "current": 3,
-        "total": 3,
-        "completed": 3
-      },
-      "created_at": 1687707900.0,
-      "updated_at": 1687707930.0,
-      "language": "ru"
-    }
-  ],
-  "total": 1,
-  "limit": 100,
-  "offset": 0
-}
+```bash
+cd frontend
+npm install
+npm run dev
 ```
 
-### Clear Old Tasks
+Utility scripts:
 
-Remove completed tasks older than a specified number of days:
-
-```
-DELETE /api/audio/tasks/clear
-```
-
-**Query Parameters:**
-- `days_old`: Remove tasks older than this many days (default: 7)
-
-**Response (200 OK):**
-```json
-{
-  "message": "Cleared 5 old tasks",
-  "status": "success"
-}
+```bash
+python scripts/check_health.py            # verify the running instance
+python scripts/test_search.py "query"     # try the search endpoint
+./scripts/init_env.sh                     # create local data directories
 ```
 
-**Response (when no tasks to clear):**
-```json
-{
-  "message": "No tasks older than 7 days to clear",
-  "status": "success"
-}
-```
+## Troubleshooting
 
-## Prerequisites
+- **401 when downloading models** — some pyannote models require accepting their license on the model page before your token can fetch them. Open the model page on huggingface.co, agree to the terms, retry.
+- **Slow transcription** — use a smaller `WHISPER_MODEL`, or run on a machine with an NVIDIA GPU (`DEVICE=cuda`). The first request is slower because models load on demand.
+- **Diarization fails or speakers are missing** — check `HUGGINGFACE_TOKEN` and license acceptance above; without it set `DIARIZATION_ENABLED=false` to transcribe without speakers.
+- **Out of memory** — large Whisper models need several GB of RAM/VRAM; `base` or `small` is enough for most call recordings.
+- **Lost data after restart** — data lives in the `call_analyzer_data` Docker volume; don't run `docker compose down -v` unless you want to wipe it.
 
-- Docker and Docker Compose
-- Node.js (for local development)
-- Python 3.10+ (for local backend development)
-
-## Project Structure
+## Project structure
 
 ```
-call-analyzer-ui/
-├── backend/               # Backend service
-│   ├── app/               # Application code
-│   └── data/              # Persistent data
-├── frontend/              # Frontend service
-│   ├── public/            # Static files
-│   └── src/               # Source code
-├── docker-compose.yml      # Docker Compose configuration
-└── .env.example           # Example environment variables
+├── backend/        # FastAPI service: transcription, diarization, search
+│   ├── api/        #   routers
+│   ├── main.py     #   app entrypoint
+│   └── ...
+├── frontend/       # Next.js UI: upload, playback, search, speakers
+├── scripts/        # utility scripts (health check, search test)
+└── docker-compose.yml
 ```
-
-## 🙏 Acknowledgments
-
-- [OpenAI Whisper](https://github.com/openai/whisper) for speech recognition
-- [pyannote.audio](https://github.com/pyannote/pyannote-audio) for speaker diarization
-- [FastAPI](https://fastapi.tiangolo.com/) for the web framework
-- [FAISS](https://github.com/facebookresearch/faiss) for efficient similarity search
 
 ## License
 
 [MIT](LICENSE)
+
+## Author
+
+Aleksei Bukhalov
+
+- Website: https://bukhalov.com
+- GitHub: https://github.com/liqlos
